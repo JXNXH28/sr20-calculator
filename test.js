@@ -113,7 +113,19 @@ eq('E63 wx station', LAT.find('E63').wx[0][0] === 'KGXF' ? 1 : 0, 1, 0);
 // FAA runway polygon (Gila Bend 04/22)
 const e63 = W.runwaysFromFaa([{ attributes: { DESIGNATOR: '04/22', LENGTH: 5200, COMP_CODE: 'ASPH' }, geometry: { rings: [[[-112.666431550359, 32.963926415666], [-112.680734322566, 32.9562486439002], [-112.680865656604, 32.9564225049171], [-112.666562868396, 32.964100291683], [-112.666431550359, 32.963926415666]]] } }], -10);
 eq('E63 rwy 04 true', e63.find((e) => e.id === '04').hdgT, 57.4, 1); eq('E63 rwy 22 true', e63.find((e) => e.id === '22').hdgT, 237.4, 1);
+// FAA placeholder box (1AZ0 09/27, edges along parallels): the runway number is the magnetic heading
+const bish = W.runwaysFromFaa([{ attributes: { DESIGNATOR: '09/27', LENGTH: 4500, COMP_CODE: 'TURF' }, geometry: { rings: [[[-112.276525, 33.112052], [-112.26183, 33.1120520007], [-112.26183, 33.111846], [-112.276525, 33.111846], [-112.276525, 33.112052]]] } }], -10);
+eq('1AZ0 rwy 09 magnetic', bish.find((e) => e.id === '09').hdg, 90, 0); eq('1AZ0 rwy 27 magnetic', bish.find((e) => e.id === '27').hdg, 270, 0);
+eq('1AZ0 rwy 09 true', bish.find((e) => e.id === '09').hdgT, 100, 0);
 eq('E63 rwy 04 magnetic', e63.find((e) => e.id === '04').hdg, 47, 1); eq('E63 length', e63[0].len, 5200, 0);
+// built-in LAT runway table (ForeFlight): published magnetic headings
+const latEnd = (id, rw) => W.latRunwayEnds(LAT.find(id)).find((e) => e.id === rw);
+eq('BXK rwy 17 magnetic', latEnd('KBXK', '17').hdg, 169, 0); eq('BXK rwy 17 true', latEnd('KBXK', '17').hdgT, 182, 0);
+eq('1AZ0 rwy 09 magnetic', latEnd('1AZ0', '09').hdg, 90, 0); eq('DVT 25L LDA', latEnd('KDVT', '25L').lda, 7281, 0);
+const latIds = Object.keys(LAT), noRw = latIds.filter((id) => !LAT[id].rw);
+console.log(noRw.length ? 'FAIL LAT airports without runway data: ' + noRw : 'ok   runway data for all ' + latIds.length + ' LAT airports'); if (noRw.length) fail++;
+const odd = []; latIds.forEach((id) => W.latRunwayEnds(LAT[id]).forEach((e) => { const d = Math.abs(((e.hdg - parseInt(e.id, 10) * 10) % 360 + 540) % 360 - 180); if (d > 10) odd.push(id + ' ' + e.id + ' ' + e.hdg); }));
+console.log(odd.length ? 'FAIL heading far from runway number: ' + odd : 'ok   every heading within 10° of its runway number'); if (odd.length) fail++;
 // ---- snapshot (canonical inputs) ----
 const Sn = require('./snapshot.js');
 const fp = (s) => JSON.stringify(Sn.sortKeys(Sn.canonical(s)));
@@ -354,8 +366,22 @@ diff('snapshot sheetMode pair', base, chg({ sheetMode: 'pair' }));
   ok('Power Plant DEP +10 into KGEU, PP dep/arr dual only', byId('GYR-DEP-POWERPLANT').extraMinDest.KGEU === 10 && byId('GYR-DEP-POWERPLANT').dualOnly && byId('GYR-ARR-POWERPLANT').dualOnly);
   // point names
   const listed = new Set(ATO.points.map((p) => p.name)), all = ATO.pointNames(ATO.procedures);
-  ok('every gate/transition point is uppercase, <=40 chars and listed in ATO.points',
-    all.length > 20 && all.every((n) => n === n.toUpperCase() && n.length <= 40 && listed.has(n)) && ATO.points.every((p) => p.desc && all.indexOf(p.name) >= 0));
+  ok('every gate/transition point is uppercase, <=40 chars and listed in ATO.points (or a LAT airport ident)',
+    all.length > 20 && all.every((n) => n === n.toUpperCase() && n.length <= 40 && (listed.has(n) || LAT[n])) && ATO.points.every((p) => p.desc && (all.indexOf(p.name) >= 0 || p.aftw)));
+  ok('1AZ0 / E63 transitions cross the airport itself (no midfield points)', !all.some((n) => /MIDFIELD/.test(n)) && ['1AZ0', 'E63'].every((n) => all.includes(n)));
+  const bish = byId('GYR-ARR-GAP') || ATO.procedures.find((p) => (p.transitions || []).some((t) => t.points.some((q) => q.name === '1AZ0')));
+  const bt = bish.transitions.find((t) => t.points.some((q) => q.name === '1AZ0'));
+  ok('usable() accepts a lookup function', ATO.usable(bish, bt.id, (n) => ({ lat: 1, lon: 1 })) && !ATO.usable(bish, bt.id, (n) => (n === '1AZ0' ? null : { lat: 1, lon: 1 })));
+  // AFTW landmark map defaults (Nov 2025 KML)
+  const P = (n) => ATO.points.find((p) => p.name === n), NM = (a, b) => require('./nav.js').dist(a, b);
+  const names = ATO.points.map((p) => p.name);
+  ok('AFTW: 140 landmarks, names unique, upper case, <=40 chars', ATO.points.filter((p) => p.aftw).length === 140
+    && new Set(names).size === names.length && names.every((n) => n === n.toUpperCase() && n.length <= 40));
+  ok('AFTW: every default position is in Arizona', ATO.points.filter((p) => p.lat != null).every((p) => p.lat > 31.3 && p.lat < 37 && p.lon > -114.9 && p.lon < -109));
+  ok('AFTW: plate points take the landmark position (THE GAP 5 NM S of KGYR, LUKE AUX 6, TIRE FARM)', NM(P('THE GAP'), { lat: 33.42, lon: -112.376 }) < 6
+    && Math.abs(P('LUKE AUX 6').lat - 33.4409) < 0.001 && P('TIRE FARM').lat != null && P('THE GAP SE').lon > -111.7);
+  ok('AFTW: GILA CROSSING (1 NM NE) and 1NM SW are 2 NM apart', Math.abs(NM(P('GILA CROSSING'), P('GILA CROSSING 1NM SW')) - 2) < 0.05);
+  ok('AFTW: labels are not points', !names.some((n) => /SFC|AGL MIN|AEROB|FREQ|PRACTICE AREA|^303$/.test(n)));
   ok('pointNames sorted unique', all.join('|') === Array.from(new Set(all)).sort().join('|'));
 }
 // ==== end ato2 ====

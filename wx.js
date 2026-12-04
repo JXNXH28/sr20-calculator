@@ -35,17 +35,32 @@ function runwaysFromFaa(features, mv) {
     let best = null;
     for (let i = 1; i < ring.length; i++) {
       const dx = (ring[i][0] - ring[i - 1][0]) * Math.cos(ring[i][1] * D), dy = ring[i][1] - ring[i - 1][1], d = dx * dx + dy * dy;
+      // an edge exactly along a meridian or parallel: a placeholder box drawn from the designator, not a survey (e.g. 1AZ0)
       if (!best || d > best.d) best = { d, brg: (Math.atan2(dx, dy) / D + 360) % 360 };
     }
+    const box = Math.abs(((best.brg + 45) % 90) - 45) < 0.01;
     const surf = /^(ASPH|CONC|PEM|BIT)/i.test(a.COMP_CODE || '') ? 'paved' : 'dry';
     String(a.DESIGNATOR).split('/').forEach((end) => {
       const m = /^(\d{1,2})([LRC]?)$/.exec(end.trim());
       if (!m) return;
+      if (box) { // no real geometry: the runway number is the magnetic heading
+        out.push({ id: end.trim(), len: Math.round(a.LENGTH), surf, hdgT: norm360(m[1] * 10 - (mv || 0)), hdg: norm360(m[1] * 10) });
+        return;
+      }
       const want = m[1] * 10 - (mv || 0), off = Math.abs(((best.brg - want + 540) % 360) - 180); // which way along the edge
       const hdgT = off <= 90 ? best.brg : (best.brg + 180) % 360;
       out.push({ id: end.trim(), len: Math.round(a.LENGTH), surf, hdgT, hdg: norm360(hdgT + (mv || 0)) });
     });
   });
+  return out;
+}
+
+// Runway ends from the built-in LAT table (airports.js RWY): published magnetic headings and declared distances.
+function latRunwayEnds(lat) {
+  const out = [];
+  (lat.rw || []).forEach(([len, , surf, ...ends]) => ends.forEach(([id, hdg, tora, lda]) => {
+    out.push({ id, len: tora || len, tora, lda, surf, hdg, hdgT: (hdg - lat.mv + 360) % 360 });
+  }));
   return out;
 }
 
@@ -150,6 +165,6 @@ function latChecks(apt, { rwy, tow, oat, head, landing }) {
   return w;
 }
 
-const Wx = { magVar, runwayEnds, runwaysFromFaa, headwind, qnhFromSurface, altimeter, nearestMetar, tafAt, interpHourly, gustOrNull, pickWeather, hhmm, norm360, rwyKey, rwyAllowed, latChecks };
+const Wx = { magVar, runwayEnds, runwaysFromFaa, latRunwayEnds, headwind, qnhFromSurface, altimeter, nearestMetar, tafAt, interpHourly, gustOrNull, pickWeather, hhmm, norm360, rwyKey, rwyAllowed, latChecks };
 if (typeof module !== 'undefined' && module.exports) module.exports = Wx; else root.Wx = Wx;
 })(this);
