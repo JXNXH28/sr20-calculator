@@ -113,7 +113,19 @@ eq('E63 wx station', LAT.find('E63').wx[0][0] === 'KGXF' ? 1 : 0, 1, 0);
 // FAA runway polygon (Gila Bend 04/22)
 const e63 = W.runwaysFromFaa([{ attributes: { DESIGNATOR: '04/22', LENGTH: 5200, COMP_CODE: 'ASPH' }, geometry: { rings: [[[-112.666431550359, 32.963926415666], [-112.680734322566, 32.9562486439002], [-112.680865656604, 32.9564225049171], [-112.666562868396, 32.964100291683], [-112.666431550359, 32.963926415666]]] } }], -10);
 eq('E63 rwy 04 true', e63.find((e) => e.id === '04').hdgT, 57.4, 1); eq('E63 rwy 22 true', e63.find((e) => e.id === '22').hdgT, 237.4, 1);
+// FAA placeholder box (1AZ0 09/27, edges along parallels): the runway number is the magnetic heading
+const bish = W.runwaysFromFaa([{ attributes: { DESIGNATOR: '09/27', LENGTH: 4500, COMP_CODE: 'TURF' }, geometry: { rings: [[[-112.276525, 33.112052], [-112.26183, 33.1120520007], [-112.26183, 33.111846], [-112.276525, 33.111846], [-112.276525, 33.112052]]] } }], -10);
+eq('1AZ0 rwy 09 magnetic', bish.find((e) => e.id === '09').hdg, 90, 0); eq('1AZ0 rwy 27 magnetic', bish.find((e) => e.id === '27').hdg, 270, 0);
+eq('1AZ0 rwy 09 true', bish.find((e) => e.id === '09').hdgT, 100, 0);
 eq('E63 rwy 04 magnetic', e63.find((e) => e.id === '04').hdg, 47, 1); eq('E63 length', e63[0].len, 5200, 0);
+// built-in LAT runway table (ForeFlight): published magnetic headings
+const latEnd = (id, rw) => W.latRunwayEnds(LAT.find(id)).find((e) => e.id === rw);
+eq('BXK rwy 17 magnetic', latEnd('KBXK', '17').hdg, 169, 0); eq('BXK rwy 17 true', latEnd('KBXK', '17').hdgT, 182, 0);
+eq('1AZ0 rwy 09 magnetic', latEnd('1AZ0', '09').hdg, 90, 0); eq('DVT 25L LDA', latEnd('KDVT', '25L').lda, 7281, 0);
+const latIds = Object.keys(LAT), noRw = latIds.filter((id) => !LAT[id].rw);
+console.log(noRw.length ? 'FAIL LAT airports without runway data: ' + noRw : 'ok   runway data for all ' + latIds.length + ' LAT airports'); if (noRw.length) fail++;
+const odd = []; latIds.forEach((id) => W.latRunwayEnds(LAT[id]).forEach((e) => { const d = Math.abs(((e.hdg - parseInt(e.id, 10) * 10) % 360 + 540) % 360 - 180); if (d > 10) odd.push(id + ' ' + e.id + ' ' + e.hdg); }));
+console.log(odd.length ? 'FAIL heading far from runway number: ' + odd : 'ok   every heading within 10° of its runway number'); if (odd.length) fail++;
 // ---- snapshot (canonical inputs) ----
 const Sn = require('./snapshot.js');
 const fp = (s) => JSON.stringify(Sn.sortKeys(Sn.canonical(s)));

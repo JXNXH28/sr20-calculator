@@ -1,6 +1,6 @@
 // LAT US approved airport list (THB Appendix A, updated 07 APR 2026) + FAA field elevation (FAA ADDS, ft).
 // Keyed by FAA ident. Flags: solo, dual, day VFR, day IFR, night VFR, night IFR. dist: NM from GYR.
-// tz: IANA time zone (AZ has no DST). wx / mv: see NOAW below.
+// tz: IANA time zone (AZ has no DST). wx: see NOAW below. rw / mv: see RWY below.
 // lim: SR20 limits parsed from the notes. tw: max tailwind (kt) per runway end, '*' = all runways.
 // noTO: runway ends not authorized for takeoff; noUse: not authorized at all. Runway ids without leading zero.
 // Used by app.js (autocomplete, info, checks) and Wx.latChecks (tested). Verify against the current THB.
@@ -47,19 +47,61 @@ const A = {
   INW: ['Winslow, AZ', 'NYYYNN', 126.1, 4941.1, { mtom: 3000, maxTemp: 30, tw: { 4: 5, 22: 5 }, noUse: ['11', '29'], hi: true }, ['Rwy 4/22 primary. Do not use 11/29 (poor runway condition).', ...HI(3000, 30), 'Max tailwind Rwy 04/22 5 kt.', 'Fuel at Wiseman Aviation. ' + FIN]],
   NYL: ['Yuma, AZ', 'NYYYNY', 121.2, 213.3, {}, ["Caution: Rwy 3/21 have arresting cables.", 'Military airplanes. LAHSO operations.', 'Park and fuel at Million Air. ' + FIN]],
 };
-// Fields aviationweather.gov has no record for: nearby METAR stations [id, NM] (from the LAT notes / nearest)
-// and approximate magnetic variation (west positive). Runways for these come from FAA ADDS.
+// Fields aviationweather.gov has no record for: nearby METAR stations [id, NM] (from the LAT notes / nearest).
 const NOAW = {
-  E63: { wx: [['KGXF', 5], ['KBXK', 27]], mv: -10 },
-  '1AZ0': { wx: [['KA39', 19], ['KGYR', 20]], mv: -10 },
-  P20: { wx: [['KHII', 25]], mv: -11 },
-  E25: { wx: [], mv: -10 },
+  E63: { wx: [['KGXF', 5], ['KBXK', 27]] },
+  '1AZ0': { wx: [['KA39', 19], ['KGYR', 20]] },
+  P20: { wx: [['KHII', 25]] },
+  E25: { wx: [] },
+};
+// Runways as published in ForeFlight (copied 03 DEC 2026): [magnetic variation °E,
+//   [length ft, width ft, surface, [end, magnetic heading, TORA ft, LDA ft], [other end …]], …more runways].
+// These are the headings on the charts; the autofill uses them instead of the online sources. Re-check each AIRAC cycle.
+const RWY = {
+  '1AZ0': [10, [4500, 75, 'paved', ['09', 90, 4500, 4500], ['27', 270, 4500, 4500]]],
+  A39: [12, [4751, 50, 'paved', ['04', 36, 4751, 4751], ['22', 216, 4751, 4461]]],
+  AVQ: [12, [3892, 75, 'paved', ['03', 33, 3892, 3398], ['21', 213, 3892, 3892]], [6901, 100, 'paved', ['12', 123, 6901, 6901], ['30', 303, 6901, 6901]]],
+  BLH: [13, [6543, 150, 'paved', ['08', 77, 6543, 6543], ['26', 257, 6543, 6543]], [5800, 100, 'paved', ['17', 167, 5800, 5800], ['35', 347, 5800, 5800]]],
+  BXK: [13, [5500, 75, 'paved', ['17', 169, 5500, 5500], ['35', 349, 5500, 5500]]],
+  CGZ: [12, [5200, 100, 'paved', ['05', 48, 5200, 5200], ['23', 228, 5200, 5200]]],
+  CHD: [12, [4401, 75, 'paved', ['04L', 38, 4401, 4401], ['22R', 218, 4401, 4401]], [4870, 75, 'paved', ['04R', 38, 4870, 4870], ['22L', 218, 4870, 4870]]],
+  DVT: [12, [4500, 75, 'paved', ['07L', 74, 4500, 4500], ['25R', 254, 4500, 4500]], [8196, 100, 'paved', ['07R', 74, 8196, 7299], ['25L', 254, 8196, 7281]]],
+  E25: [13, [6101, 75, 'paved', ['05', 47, 6101, 6101], ['23', 227, 6101, 6101]]],
+  E63: [13, [5200, 75, 'paved', ['04', 45, 5200, 5200], ['22', 225, 5200, 5200]]],
+  EED: [14, [4235, 100, 'paved', ['02', 16, 4235, 4235], ['20', 196, 4235, 4235]], [5005, 100, 'paved', ['11', 105, 5005, 5005], ['29', 285, 5005, 5005]]],
+  FLG: [10, [8800, 150, 'paved', ['03', 31, 8800, 8800], ['21', 211, 8800, 7000]]],
+  GEU: [12, [7150, 100, 'paved', ['01', 14, 7150, 6279], ['19', 194, 7150, 6115]]],
+  GYR: [10, [8500, 150, 'paved', ['03', 28, 8500, 8500], ['21', 208, 8500, 8500]]],
+  HII: [13, [8000, 100, 'paved', ['14', 137, 8000, 8000], ['32', 317, 8000, 8000]]],
+  IFP: [12, [8501, 150, 'paved', ['16', 164, 8500, 8500], ['34', 344, 8500, 8500]]],
+  IGM: [12, [6827, 150, 'paved', ['03', 33, 6827, 6827], ['21', 213, 6827, 6827]], [6725, 75, 'paved', ['17', 168, 6725, 6725], ['35', 348, 6725, 6725]]],
+  INW: [14, [7499, 150, 'paved', ['04', 45, 7499, 7499], ['22', 225, 7499, 6236]], [7100, 150, 'paved', ['11', 106, 7100, 7100], ['29', 286, 7100, 6756]]],
+  IPL: [10, [4501, 75, 'paved', ['08', 80, 4501, 4501], ['26', 260, 4501, 4501]], [5308, 100, 'paved', ['14', 143, 5308, 5308], ['32', 323, 5308, 5308]]],
+  IWA: [13, [10201, 150, 'paved', ['12C', 123, 10201, 10201], ['30C', 303, 10201, 10201]], [9300, 150, 'paved', ['12L', 123, 9300, 9300], ['30R', 303, 9300, 9300]], [10401, 150, 'paved', ['12R', 123, 10401, 10401], ['30L', 303, 10401, 10401]]],
+  MZJ: [12, [6850, 150, 'paved', ['12', 123, 6850, 6849], ['30', 303, 6850, 6849]]],
+  NYL: [13, [13300, 200, 'paved', ['03L', 31, 13300, 13300], ['21R', 211, 13300, 13300]], [9240, 150, 'paved', ['03R', 31, 9240, 9239], ['21L', 211, 9240, 9239]], [6146, 150, 'paved', ['08', 76, 6146, 6146], ['26', 256, 6146, 6146]]],
+  OLS: [9, [7200, 100, 'paved', ['04', 37, 7200, 7200], ['22', 217, 7200, 6301]]],
+  P08: [12, [5564, 150, 'paved', ['05', 48, 5564, 5564], ['23', 228, 5564, 5564]], [3872, 75, 'paved', ['17', 168, 3872, 3872], ['35', 348, 3872, 3872]]],
+  P20: [10, [6250, 100, 'paved', ['02', 16, 6250, 6250], ['20', 196, 6250, 6250]]],
+  PAN: [12, [5504, 75, 'paved', ['06', 64, 5504, 5504], ['24', 244, 5504, 5504]]],
+  PRC: [13, [4395, 60, 'paved', ['03L', 28, 4395, 4035], ['21R', 208, 4395, 4396]], [7619, 150, 'paved', ['03R', 28, 7619, 7240], ['21L', 208, 7619, 7619]], [4408, 75, 'paved', ['12', 124, 4408, 4258], ['30', 304, 4408, 4308]]],
+  PSP: [13, [4953, 75, 'paved', ['13L', 130, 4953, 4953], ['31R', 310, 4953, 4953]], [10000, 150, 'paved', ['13R', 130, 10000, 6857], ['31L', 310, 10000, 8500]]],
+  RNM: [12, [5001, 150, 'paved', ['09', 88, 5001, 5001], ['27', 268, 5001, 5001]]],
+  RYN: [12, [4900, 75, 'paved', ['06L', 58, 4900, 4900], ['24R', 238, 4900, 4900]], [5500, 75, 'paved', ['06R', 58, 5500, 5500], ['24L', 238, 5500, 5500]], [4010, 75, 'paved', ['15', 156, 4010, 4010], ['33', 336, 4010, 4010]]],
+  SAD: [12, [4802, 60, 'paved', ['08', 78, 4802, 4802], ['26', 258, 4802, 4802]], [6007, 100, 'paved', ['12', 123, 6007, 6007], ['30', 303, 6007, 6007]]],
+  SDL: [12, [8249, 100, 'paved', ['03', 32, 8249, 7110], ['21', 212, 8249, 7669]]],
+  SEE: [13, [5342, 100, 'paved', ['09L', 89, 5342, 5342], ['27R', 269, 5342, 4636]], [2738, 60, 'paved', ['09R', 89, 2738, 2738], ['27L', 269, 2738, 2738]], [4145, 100, 'paved', ['17', 167, 4145, 3695], ['35', 347, 4145, 3460]]],
+  SOW: [10, [3938, 60, 'paved', ['04', 38, 3938, 3938], ['22', 218, 3938, 3938]], [7202, 100, 'paved', ['07', 66, 7200, 6500], ['25', 246, 7200, 7200]]],
+  TRM: [13, [4995, 100, 'paved', ['12', 122, 4995, 4995], ['30', 302, 4995, 4995]], [8500, 150, 'paved', ['17', 167, 8500, 8500], ['35', 347, 8500, 8500]]],
+  TUS: [9, [7000, 150, 'paved', ['04', 36, 7000, 6150], ['22', 216, 6000, 6000]], [10996, 150, 'paved', ['12', 126, 10996, 10996], ['30', 306, 10996, 10996]]],
+  VGT: [14, [5005, 75, 'paved', ['07', 75, 5005, 5005], ['25', 255, 5005, 5005]], [4199, 75, 'paved', ['12L', 120, 4199, 4199], ['30R', 300, 4199, 4000]], [5000, 75, 'paved', ['12R', 120, 5000, 5000], ['30L', 300, 5000, 5000]]],
 };
 const FLAGS = ['solo', 'dual', 'dayVfr', 'dayIfr', 'nightVfr', 'nightIfr'];
 const LAT = {};
 Object.entries(A).forEach(([id, [name, f, dist, elev, lim, notes]]) => {
   const o = { id, icao: /^[A-Z]{3}$/.test(id) ? 'K' + id : id, name, dist, elev, lim, notes, tz: /, AZ$/.test(name) ? 'America/Phoenix' : 'America/Los_Angeles' };
   if (NOAW[id]) Object.assign(o, NOAW[id]);
+  if (RWY[id]) { o.mv = -RWY[id][0]; o.rw = RWY[id].slice(1); } // mv: west positive, like the rest of the code
   FLAGS.forEach((k, i) => { o[k] = f[i] === 'Y'; });
   LAT[id] = o;
 });

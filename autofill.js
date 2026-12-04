@@ -43,7 +43,7 @@ const ADDS = 'https://services6.arcgis.com/ssFJjBXIUyZDrSYZ/arcgis/rest/services
 const q = (s) => encodeURIComponent(s);
 
 /* ---------- airport data (cached in the browser for 30 days) ---------- */
-const CKEY = 'sr20calc.apt.v1', TTL = 30 * 86400000;
+const CKEY = 'sr20calc.apt.v2', TTL = 30 * 86400000;
 let cache = {};
 try { cache = JSON.parse(localStorage.getItem(CKEY)) || {}; } catch (e) { /* ignore */ }
 const pending = {};
@@ -52,7 +52,7 @@ function airport(icao) { // not cancellable: several sheets share one lookup
   if (hit && Date.now() - hit.t < TTL) return Promise.resolve(hit.d);
   if (!pending[icao]) {
     pending[icao] = loadAirport(icao).then((d) => {
-      if (!d.ends.length || !d.tz) return d; // incomplete answer: do not keep it
+      if (!d.ends.length || !d.tz || d.awDown) return d; // incomplete answer: do not keep it
       cache[icao] = { t: Date.now(), d };
       try { localStorage.setItem(CKEY, JSON.stringify(cache)); } catch (e) { /* ignore */ }
       return d;
@@ -60,7 +60,7 @@ function airport(icao) { // not cancellable: several sheets share one lookup
   }
   return pending[icao];
 }
-// -> { name, lat, lon, elev, elevSrc, mv, tz, country, ends: [{id,len,surf,hdgT,hdg}], st: [[metarStation, NM]], taf }
+// -> { name, lat, lon, elev, elevSrc, mv, tz, country, ends: [{id,len,surf,hdgT,hdg,tora?,lda?}], st: [[metarStation, NM]], taf }
 async function loadAirport(icao, signal) {
   const lat = LAT.find(icao);
   const ident = lat ? lat.id : icao.replace(/^K(?=[A-Z0-9]{3}$)/, '');
@@ -82,6 +82,7 @@ async function loadAirport(icao, signal) {
     elevSrc: faa ? 'FAA' : lat ? 'LAT list' : 'approx. ±3 ft',
     country: aw ? aw.country : 'US', tz: lat ? lat.tz : null,
   };
+  d.awDown = awList === null; // aviationweather unreachable: runways below come from FAA without its variation
   if (aw) {
     d.mv = W.magVar(aw.magdec); d.ends = W.runwayEnds(aw); d.st = [[awId, 0]]; d.taf = awId;
   } else {
@@ -90,6 +91,9 @@ async function loadAirport(icao, signal) {
     d.st = (lat && lat.wx) || []; d.taf = null;
     const rw = await soft(jget(`${ADDS}Runways/FeatureServer/0/query?outFields=DESIGNATOR,LENGTH,COMP_CODE&returnGeometry=true&outSR=4326&f=json&where=${q(`AIRPORT_ID='${faa.gid}'`)}`, signal), null);
     d.ends = W.runwaysFromFaa(rw && rw.features, d.mv);
+  }
+  if (lat && lat.rw) { // LAT field: published runway headings and variation from the built-in table
+    d.mv = lat.mv; d.ends = W.latRunwayEnds(lat); d.awDown = false;
   }
   if (!d.tz) { // not on the LAT list: ask the forecast service for the time zone
     const z = await soft(jget(`${OM}&current=temperature_2m&latitude=${d.lat}&longitude=${d.lon}`, signal), null);
@@ -156,7 +160,7 @@ async function run(p, icao, when, landing, key) {
     if (!ends.length) info.warn.push(ap.ends.length ? 'no authorized runway' : 'no runway data – enter the runway under “Edit”');
     else {
       const hasDir = wind && typeof wind.dir === 'number', calm = !(wind && wind.spd >= 3);
-      list = ends.map((e) => ({ id: e.id, len: e.len, hdg: e.hdg, surf: e.surf, head: Math.round(hasDir ? W.headwind(wind.dir, wind.spd, e.hdgT) : 0) }));
+      list = ends.map((e) => ({ id: e.id, len: landing && e.lda ? e.lda : e.len, hdg: e.hdg, surf: e.surf, head: Math.round(hasDir ? W.headwind(wind.dir, wind.spd, e.hdgT) : 0) }));
       const best = list.slice().sort((a, b) => (calm ? b.len - a.len : (b.head - a.head) || (b.len - a.len)))[0];
       const pick = A.get(`${p}.pick`);
       const use = list.find((e) => e.id === pick) || best; // a runway the user chose stays chosen
