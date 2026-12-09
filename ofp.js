@@ -489,16 +489,21 @@
       else state.mid.splice(i, 1);
       changed(true);
     }
-    // click on the map: snap to a library point within 12 px, else a coordinate point
-    function mapClick(e) {
-      if (placing) return placeAt(e.latlng);
-      if (!routePoints()) return toast("Airport positions are not loaded, so the route cannot be drawn yet");
-      const pt = map.latLngToContainerPoint(e.latlng);
+    // nearest library point (ATO, personal, airport, navaid) within 12 screen px of a position, or null
+    function libNear(latlng) {
+      const pt = map.latLngToContainerPoint(latlng);
       let best = null, bd = 12;
       libItems().forEach((c) => {
         const d = pt.distanceTo(map.latLngToContainerPoint([c.item.lat, c.item.lon]));
         if (d < bd) { bd = d; best = c; }
       });
+      return best;
+    }
+    // click on the map: snap to a library point within 12 px, else a coordinate point
+    function mapClick(e) {
+      if (placing) return placeAt(e.latlng);
+      if (!routePoints()) return toast("Airport positions are not loaded, so the route cannot be drawn yet");
+      const best = libNear(e.latlng);
       if (best) return addLib(best.item, best.kind);
       addPoint({ lat: e.latlng.lat, lon: e.latlng.lng });
     }
@@ -899,22 +904,45 @@
       if (isNum(r.eet)) bits.push(fmtMin(r.eet)); else if (r.error) bits.push("wind!");
       return bits.join(" · ");
     }
+    // does route point j get a black chart-prep checkpoint circle? Not an airport whose DEP/ARR procedure starts/ends the chart at its gate.
+    function hasCirc(route, j) {
+      if (j === 0 && route[1] && route[1].proc === "dep") return false;
+      if (j === route.length - 1 && route[j - 1] && route[j - 1].proc === "arr") return false;
+      return true;
+    }
+    const CIRC_R = 17; // checkpoint circle radius (screen px): prep circles, line trimming, hit area
     function drawLegs() {
       layers.legs.clearLayers();
       const route = calc.route; if (!route) return;
       const prepOn = map.hasLayer(layers.prep);
+      map.getContainer().classList.toggle("prepOn", prepOn);
       for (let i = 1; i < route.length; i++) {
         const a = route[i - 1], b = route[i], r = calc.rows[i - 1];
         const bad = r && r.error;
+        // chart prep: the line stops at the edge of the black checkpoint circle (screen px) at each end that has one
+        let la = ll(a), lb = ll(b), hm = null;
+        if (prepOn) {
+          const pa = map.latLngToLayerPoint(la), pb = map.latLngToLayerPoint(lb), sl = pa.distanceTo(pb);
+          const ta = hasCirc(route, i - 1) ? CIRC_R : 0, tb = hasCirc(route, i) ? CIRC_R : 0;
+          if (sl < 2 * CIRC_R + 2 && (ta || tb)) hm = false; // too short to show a line between the circles
+          else if (sl > 0 && (ta || tb)) {
+            const ux = (pb.x - pa.x) / sl, uy = (pb.y - pa.y) / sl;
+            const qa = L.point(pa.x + ux * ta, pa.y + uy * ta), qb = L.point(pb.x - ux * tb, pb.y - uy * tb);
+            la = map.layerPointToLatLng(qa); lb = map.layerPointToLatLng(qb);
+            hm = map.layerPointToLatLng(L.point((qa.x + qb.x) / 2, (qa.y + qb.y) / 2));
+          }
+        }
+        const drawLine = hm !== false;
         // chart-prep look: black line with a thin white halo (readable on the TAC tiles); red when the leg has an error; fixed gate legs thin and dashed
         const fx = !!(r && r.fixed);
-        L.polyline([ll(a), ll(b)], { color: "#fff", weight: fx ? 3.5 : 5.5, opacity: 0.75, interactive: false }).addTo(layers.legs);
-        L.polyline([ll(a), ll(b)], { color: bad ? "#d62d20" : "#111", weight: fx ? 1.5 : 2.5, opacity: 1, dashArray: fx ? "5 5" : null, interactive: false }).addTo(layers.legs);
+        if (drawLine) L.polyline([la, lb], { color: "#fff", weight: fx ? 3.5 : 5.5, opacity: 0.75, interactive: false }).addTo(layers.legs);
+        if (drawLine) L.polyline([la, lb], { color: bad ? "#d62d20" : "#111", weight: fx ? 1.5 : 2.5, opacity: 1, dashArray: fx ? "5 5" : null, interactive: false }).addTo(layers.legs);
         const m = Nav.mid(a, b);
         // With chart prep on, a leg that has an arrow does not need the boxed label; keep it for fixed gate legs, errors and while dragging
         const hasArrow = prepOn && !dragging && r && !r.fixed && !bad && r.rawDist >= 0.2;
         if (r && !hasArrow) L.marker([m.lat, m.lon], { icon: L.divIcon({ className: "legLbl" + (bad ? " e" : ""), html: esc(legLabel(r)), iconSize: null }), interactive: false, keyboard: false }).addTo(layers.legs);
-        const h = L.marker([m.lat, m.lon], { draggable: true, icon: L.divIcon({ className: "", html: '<div class="midh"></div>', iconSize: [0, 0] }), title: "Drag to insert a point" });
+        if (!drawLine) continue;
+        const h = L.marker(hm ? hm : [m.lat, m.lon], { draggable: true, icon: L.divIcon({ className: "", html: '<div class="midh"></div>', iconSize: [0, 0] }), title: "Drag to insert a point" });
         const at = i - 1;
         h.on("dragend", () => { const p = h.getLatLng(); addPoint({ lat: p.lat, lon: p.lng }, at); });
         h.on("click", (e) => L.DomEvent.stopPropagation(e));
@@ -926,8 +954,9 @@
       const route = calc.route; if (!route) return;
       route.forEach((p, i) => {
         const isApt = p.type === "AIRPORT", mid = i > 0 && i < route.length - 1, movable = mid && !p.proc;
-        const html = `<div class="vtx${isApt ? " apt" : ""}${p.proc ? " proc" : ""}">${i === 0 ? "D" : i === route.length - 1 ? "A" : i}</div>`;
-        const m = L.marker(ll(p), { draggable: movable, icon: L.divIcon({ className: "", html, iconSize: [0, 0] }), zIndexOffset: 500, title: p.name });
+        // .vtxm = marker root; with chart prep on (.prepOn on the map) the badge is hidden until hover/drag/selected, the .vhit disc stays clickable
+        const html = `<div class="vhit"></div><div class="vtx${isApt ? " apt" : ""}${p.proc ? " proc" : ""}">${i === 0 ? "D" : i === route.length - 1 ? "A" : i}</div>`;
+        const m = L.marker(ll(p), { draggable: movable, icon: L.divIcon({ className: "vtxm" + (hasCirc(route, i) ? " circ" : "") + (movable ? " mv" : ""), html, iconSize: [0, 0] }), zIndexOffset: 500, title: p.name });
         m.bindTooltip(esc(p.name), { direction: "top", offset: [0, -12] });
         m.on("click", (e) => { L.DomEvent.stopPropagation(e); if (mid) openPointPopup(m, p); else if (i > 0) zoomLeg(i - 1); });
         m.on("contextmenu", (e) => { L.DomEvent.stop(e); if (mid) openPointPopup(m, p); });
@@ -936,7 +965,12 @@
           m.on("drag", () => { const q = m.getLatLng(); p.lat = q.lat; p.lon = q.lng; compute(true); });
           m.on("dragend", () => {
             dragging = false;
-            if (p.lib) { p.lib = null; p.wid = null; p.name = "WP" + ++state.seq; p.ident = null; p.type = "USER WAYPOINT"; }
+            const sn = libNear(m.getLatLng());
+            if (sn) { // dropped on a library point: take its identity, as click-to-add does
+              const it = sn.item;
+              p.lat = it.lat; p.lon = it.lon; p.name = it.name; p.ident = it.ident || null;
+              if (sn.kind === "apt") { p.type = "AIRPORT"; p.lib = "apt"; p.wid = null; } else { p.type = "USER WAYPOINT"; p.lib = sn.kind; p.wid = it.id; }
+            } else if (p.lib) { p.lib = null; p.wid = null; p.name = "WP" + ++state.seq; p.ident = null; p.type = "USER WAYPOINT"; }
             changed(true);
           });
         }
@@ -951,7 +985,10 @@
       btn("Rename", () => renamePoint(p));
       if (p.lib !== "personal" && p.type !== "AIRPORT") btn("Save as personal waypoint", () => savePersonal(p));
       btn("Remove from route", () => removePoint(p.id));
-      L.popup({ closeButton: true, offset: [0, -10] }).setLatLng(marker.getLatLng()).setContent(el).openOn(map);
+      const el0 = marker.getElement(); if (el0) el0.classList.add("cur"); // keeps the badge visible while the menu is open (chart prep hides it otherwise)
+      const pop = L.popup({ closeButton: true, offset: [0, -10] }).setLatLng(marker.getLatLng()).setContent(el);
+      pop.on("remove", () => { const e0 = marker.getElement(); if (e0) e0.classList.remove("cur"); });
+      pop.openOn(map);
     }
     async function renamePoint(p) {
       const r = await dialog(`<h3>Rename point</h3><label>Name<input name="n" maxlength="40" value="${esc(p.name)}"></label><div class="btns"><button type="button" data-v="no">Cancel</button><button type="button" class="pri" data-v="ok">Rename</button></div>`);
@@ -1751,7 +1788,7 @@
       });
     }
     // ---- chart-prep marks (B02 p44/p88), on screen only. Positions are geographic, sizes are screen pixels.
-    const TK = 14, ARR_OFF = 38, CIRC_R = 17;
+    const TK = 14, ARR_OFF = 38;
     function prepIcon(cls, w, h, html, dx, dy) { // marker centred on the point, shifted by (dx,dy) screen px
       return L.divIcon({ className: cls, html, iconSize: [w, h], iconAnchor: [w / 2 - (dx || 0), h / 2 - (dy || 0)] });
     }
@@ -1763,8 +1800,7 @@
       const mk = (pt, icon) => add(L.marker(map.layerPointToLatLng(pt), { icon, interactive: false, keyboard: false }));
       // checkpoint circles (constant screen size). Airports are circled too, unless a DEP/ARR procedure starts/ends the chart at its gate.
       route.forEach((p, j) => {
-        if (j === 0 && route[1] && route[1].proc === "dep") return;
-        if (j === route.length - 1 && route[j - 1] && route[j - 1].proc === "arr") return;
+        if (!hasCirc(route, j)) return;
         L.circleMarker(ll(p), { radius: CIRC_R, color: "#fff", weight: 4.5, opacity: 0.75, fill: false, interactive: false }).addTo(layers.prep);
         L.circleMarker(ll(p), { radius: CIRC_R, color: "#111", weight: 2, fill: false, interactive: false }).addTo(layers.prep);
       });
@@ -1826,7 +1862,7 @@
         });
       });
     }
-    map.on("zoomend", () => { if (calc.route) drawPrep(); });
+    map.on("zoomend", () => { if (calc.route) { drawPrep(); if (!dragging) drawLegs(); } });
 
     // ---- altitude recommender (the ▾ button in the Alt cell)
     hooks.altOptions = async (id) => {
