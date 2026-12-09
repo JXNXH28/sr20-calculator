@@ -154,13 +154,12 @@ dialog.pe button{padding:3px 8px}
 #autochecks .srow{font-size:12px;margin:2px 0}#autochecks .grp{font-size:10px;text-transform:uppercase;letter-spacing:.04em;opacity:.65;margin-top:6px}
 .pTick,.pArrow,.pTxt{pointer-events:none}
 .pTxt span{display:block;text-align:center;color:#111;font:700 10px/14px -apple-system,Segoe UI,Arial,sans-serif;text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 3px #fff,0 0 3px #fff}
-.pArrow svg{overflow:visible}
-.pArrow .at text{fill:#111;stroke:#fff;stroke-width:3px;paint-order:stroke;font:700 11px -apple-system,Segoe UI,Arial,sans-serif}
-.pArrow .dv{stroke:#111;stroke-width:1}
+.pArrow svg,.pTick svg{overflow:visible}
+.pArrow .at text{fill:#111;stroke:#fff;stroke-width:3px;paint-order:stroke;stroke-linejoin:round;font:700 11px -apple-system,Segoe UI,Arial,sans-serif}
 .zlow .pTxt,.zlow .pArrow .at,.zlow .pArrow .dv{display:none}
 .zvlow .pTick,.zvlow .pArrow,.zvlow .pTxt{display:none}
-.prepMk{position:absolute;white-space:nowrap;transform:translate(-50%,-50%);background:#ffd400;color:#111;border:1px solid #000;border-radius:3px;font:700 10px/12px -apple-system,Segoe UI,Arial,sans-serif;padding:0 3px;pointer-events:none}
-.hiMk{position:absolute;white-space:nowrap;transform:translate(-50%,-50%);background:#fff;color:#b8321f;border:1px solid #b8321f;border-radius:3px;font:700 11px/14px -apple-system,Segoe UI,Arial,sans-serif;padding:0 3px}
+.hiMk{position:absolute;white-space:nowrap;transform:translate(-50%,-50%);color:#b8321f;font:700 11px/13px -apple-system,Segoe UI,Arial,sans-serif;text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 3px #fff,0 0 3px #fff;cursor:help}
+.hiMk span{display:block;border-bottom:3px solid #d62d20;padding:0 2px}
 /* dialogs, how, toast */
 dialog{max-width:min(620px,calc(100vw - 24px));width:100%;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--fg);padding:16px}
 dialog::backdrop{background:#0006}

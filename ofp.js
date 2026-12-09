@@ -331,6 +331,7 @@
       const k = e.target.dataset.layer; if (!k) return;
       layerOn[k] = e.target.checked; lsSet("ofp.layers", JSON.stringify(layerOn));
       if (e.target.checked) layers[k].addTo(map); else map.removeLayer(layers[k]);
+      if (k === "prep" && calc.route) drawLegs(); // the mid-leg labels depend on whether chart prep is on
     });
     map.getContainer().classList.toggle("zlow", map.getZoom() < 9); map.getContainer().classList.toggle("zvlow", map.getZoom() < 8);
 
@@ -790,12 +791,18 @@
     function drawLegs() {
       layers.legs.clearLayers();
       const route = calc.route; if (!route) return;
+      const prepOn = map.hasLayer(layers.prep);
       for (let i = 1; i < route.length; i++) {
         const a = route[i - 1], b = route[i], r = calc.rows[i - 1];
         const bad = r && r.error;
-        L.polyline([ll(a), ll(b)], { color: bad ? "#d62d20" : "#c2188a", weight: 4, opacity: 0.9, dashArray: r && r.fixed ? "8 6" : null, interactive: false }).addTo(layers.legs);
+        // chart-prep look: black line with a thin white halo (readable on the TAC tiles); red when the leg has an error; fixed gate legs thin and dashed
+        const fx = !!(r && r.fixed);
+        L.polyline([ll(a), ll(b)], { color: "#fff", weight: fx ? 3.5 : 5.5, opacity: 0.75, interactive: false }).addTo(layers.legs);
+        L.polyline([ll(a), ll(b)], { color: bad ? "#d62d20" : "#111", weight: fx ? 1.5 : 2.5, opacity: 1, dashArray: fx ? "5 5" : null, interactive: false }).addTo(layers.legs);
         const m = Nav.mid(a, b);
-        if (r) L.marker([m.lat, m.lon], { icon: L.divIcon({ className: "legLbl" + (bad ? " e" : ""), html: esc(legLabel(r)), iconSize: null }), interactive: false, keyboard: false }).addTo(layers.legs);
+        // With chart prep on, a leg that has an arrow does not need the boxed label; keep it for fixed gate legs, errors and while dragging
+        const hasArrow = prepOn && !dragging && r && !r.fixed && !bad && r.rawDist >= 0.2;
+        if (r && !hasArrow) L.marker([m.lat, m.lon], { icon: L.divIcon({ className: "legLbl" + (bad ? " e" : ""), html: esc(legLabel(r)), iconSize: null }), interactive: false, keyboard: false }).addTo(layers.legs);
         const h = L.marker([m.lat, m.lon], { draggable: true, icon: L.divIcon({ className: "", html: '<div class="midh"></div>', iconSize: [0, 0] }), title: "Drag to insert a point" });
         const at = i - 1;
         h.on("dragend", () => { const p = h.getLatLng(); addPoint({ lat: p.lat, lon: p.lng }, at); });
@@ -1603,13 +1610,13 @@
         g.gaps.forEach((gp) => L.polyline([ll(Nav.along(a, b, Math.min(1, gp.fromNm / len))), ll(Nav.along(a, b, Math.min(1, Math.max(gp.toNm, gp.fromNm + 0.5) / len)))], { color: "#d62d20", weight: 8, opacity: 0.7, interactive: false }).addTo(layers.glide));
         g.fields.forEach((f) => {
           if (seen.has(f.ident)) return; seen.add(f.ident);
-          L.circleMarker([f.lat, f.lon], { radius: 11, color: "#e07a10", weight: 2.5, fill: false, bubblingMouseEvents: false })
+          L.circleMarker([f.lat, f.lon], { radius: 11, color: "#d62d20", weight: 2.5, fill: false, bubblingMouseEvents: false })
             .bindTooltip(`${esc(f.ident)}${f.name ? " " + esc(f.name) : ""}${isNum(f.elev) ? " · " + Math.round(f.elev) + " ft" : ""}<br>leg ${i + 1}: ${f.offNm} NM off track · verify on chart`).addTo(layers.emergency);
         });
       });
     }
     // ---- chart-prep marks (B02 p44/p88), on screen only. Positions are geographic, sizes are screen pixels.
-    const TK = 14, ARR_OFF = 38;
+    const TK = 14, ARR_OFF = 38, CIRC_R = 17;
     function prepIcon(cls, w, h, html, dx, dy) { // marker centred on the point, shifted by (dx,dy) screen px
       return L.divIcon({ className: cls, html, iconSize: [w, h], iconAnchor: [w / 2 - (dx || 0), h / 2 - (dy || 0)] });
     }
@@ -1619,9 +1626,18 @@
       const prof = S ? S.legProfile(rows.map((r) => ({ dist: r.rawDist, alt: r.alt, prevAlt: r.prevAlt }))) : [];
       const add = (m) => m.addTo(layers.prep);
       const mk = (pt, icon) => add(L.marker(map.layerPointToLatLng(pt), { icon, interactive: false, keyboard: false }));
+      // checkpoint circles (constant screen size). Airports are circled too, unless a DEP/ARR procedure starts/ends the chart at its gate.
+      route.forEach((p, j) => {
+        if (j === 0 && route[1] && route[1].proc === "dep") return;
+        if (j === route.length - 1 && route[j - 1] && route[j - 1].proc === "arr") return;
+        L.circleMarker(ll(p), { radius: CIRC_R, color: "#fff", weight: 4.5, opacity: 0.75, fill: false, interactive: false }).addTo(layers.prep);
+        L.circleMarker(ll(p), { radius: CIRC_R, color: "#111", weight: 2, fill: false, interactive: false }).addTo(layers.prep);
+      });
+      let arrN = 0; // leg arrow numbers skip the fixed gate legs: the first arrow after a DEP gate is 1
       rows.forEach((r, i) => {
         const a = route[i], b = route[i + 1], len = r.rawDist;
-        if (i < rows.length - 1) L.circle(ll(b), { radius: 1852, color: "#c2188a", weight: 2, fill: false, interactive: false }).addTo(layers.prep);
+        if (r.fixed) return;
+        arrN++;
         if (!(len >= 0.2)) return;
         const pa = map.latLngToLayerPoint(ll(a)), pb = map.latLngToLayerPoint(ll(b));
         const sl = pa.distanceTo(pb);
@@ -1631,7 +1647,7 @@
           const tickAt = (p, side, label) => {
             const s = side * TK, W = 2 * TK + 8, c = W / 2;
             const x2 = (c + nx * s).toFixed(1), y2 = (c + ny * s).toFixed(1);
-            mk(p, prepIcon("pTick", W, W, `<svg width="${W}" height="${W}" viewBox="0 0 ${W} ${W}"><line x1="${c}" y1="${c}" x2="${x2}" y2="${y2}" stroke="#fff" stroke-width="4.5"/><line x1="${c}" y1="${c}" x2="${x2}" y2="${y2}" stroke="#111" stroke-width="2"/></svg>`));
+            mk(p, prepIcon("pTick", W, W, `<svg width="${W}" height="${W}" viewBox="0 0 ${W} ${W}"><line x1="${c}" y1="${c}" x2="${x2}" y2="${y2}" stroke="#fff" stroke-width="4" stroke-opacity=".75"/><line x1="${c}" y1="${c}" x2="${x2}" y2="${y2}" stroke="#111" stroke-width="1.6"/></svg>`));
             if (label) mk(p, prepIcon("pTxt", 30, 14, `<span>${label}</span>`, nx * side * (TK + 11), ny * side * (TK + 9)));
           };
           if (len >= 3) {
@@ -1643,28 +1659,33 @@
             if (step && step > 0) for (let k = 1, d = step; d < len - step * 0.3 && k < 200; k++, d = step * (k)) tickAt(at(d), 1, k % 2 === 0 ? Nav.fmtEet(2 * k) : "");
           }
           // leg arrow with 1 | MC | EET | MSA/100
-          const segs = [String(i + 1), p3(r.mc), isNum(r.eet) ? Nav.fmtEet(r.eet) : "?", isNum(r.msa) ? String(Math.round(r.msa / 100)).padStart(2, "0") : "?"];
+          const segs = [String(arrN), p3(r.mc), isNum(r.eet) ? Nav.fmtEet(r.eet) : "?", isNum(r.msa) ? String(Math.round(r.msa / 100)).padStart(2, "0") : "?"];
           const ws = segs.map((s) => s.length * 6.8 + 12), tw = ws.reduce((x, y) => x + y, 0);
-          let A = Math.min(sl * 0.45, tw + 40), compact = A < tw + 10;
-          if (compact) A = tw + 18;
-          const W = Math.ceil(A + 20), H = 40, c = [W / 2, H / 2], th = Math.atan2(uy, ux) * 180 / Math.PI, flip = Math.abs(th) > 90;
+          // one continuous shaft from the tail bar to the head; the fields sit beside it on the side away from the route (+y), all text kept
+          const A = Math.max(tw + 16, Math.min(sl * 0.45, tw + 40)), h = A / 2, TY = 14;
+          const W = Math.ceil(A + 20), H = 44, c = [W / 2, 14], th = Math.atan2(uy, ux) * 180 / Math.PI;
           let x = -tw / 2, txt = "", dv = "";
-          segs.forEach((s, k) => { txt += `<text x="${(x + ws[k] / 2).toFixed(1)}" y="4" text-anchor="middle">${s}</text>`; x += ws[k]; if (k < segs.length - 1) dv += `<line class="dv" x1="${x.toFixed(1)}" y1="-7" x2="${x.toFixed(1)}" y2="7"/>`; });
-          const h = A / 2, e = compact ? tw / 2 + 9 : h;
-          const sh = (x1, x2) => x2 - x1 > 0.5 ? `<line x1="${x1}" y1="0" x2="${x2}" y2="0"/>` : "";
-          const lines = (compact ? "" : sh(-h, -tw / 2) + `<line x1="${-h}" y1="-5" x2="${-h}" y2="5"/>`) + sh(compact ? tw / 2 : tw / 2, e - 1) + `<polygon points="${e},0 ${e - 9},-4.5 ${e - 9},4.5" />`;
+          segs.forEach((s, k) => { txt += `<text x="${(x + ws[k] / 2).toFixed(1)}" y="${TY}" text-anchor="middle">${s}</text>`; x += ws[k]; if (k < segs.length - 1) dv += `<line class="dv" x1="${x.toFixed(1)}" y1="-5" x2="${x.toFixed(1)}" y2="${TY - 1}"/>`; });
+          const lines = `<line x1="${-h}" y1="0" x2="${h}" y2="0"/><line x1="${-h}" y1="-5" x2="${-h}" y2="5"/><line x1="${h}" y1="0" x2="${h - 9}" y2="6"/>` + dv; // half arrowhead: one barb, on the side away from the route (+y = right of the flight direction)
           const svg = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><g transform="translate(${c[0]},${c[1]}) rotate(${th.toFixed(1)})">`
-            + `<g class="aw" stroke="#fff" stroke-width="4.5" fill="#fff" stroke-linejoin="round">${lines}</g><g class="ak" stroke="#111" stroke-width="2" fill="#111">${lines}</g>`
-            + `<g${flip ? ' transform="rotate(180)"' : ""}>${dv}<g class="at">${txt}</g></g></g></svg>`;
+            + `<g class="aw" stroke="#fff" stroke-opacity=".75" stroke-width="4" fill="none" stroke-linecap="round">${lines}</g><g class="ak" stroke="#111" stroke-width="1.6" fill="none" stroke-linecap="round">${lines}</g>`
+            + `<g class="at">${txt}</g></g></svg>`;
           const cen = L.point(pa.x + (pb.x - pa.x) * 0.3 + nx * ARR_OFF, pa.y + (pb.y - pa.y) * 0.3 + ny * ARR_OFF); // before the middle: drawLegs' label sits there
-          mk(cen, prepIcon("pArrow", W, H, svg));
+          mk(cen, prepIcon("pArrow", W, H, svg, 0, 8));
         }
         // highest elevation
         const hi = ctx.msaHigh[r.id];
-        if (hi) L.marker([hi.lat, hi.lon], { icon: L.divIcon({ className: "", html: `<div class="hiMk">▲ ${Math.round(hi.ft)}</div>`, iconSize: [0, 0] }) }).bindTooltip("Highest point near leg " + (i + 1) + " (verify on chart)").addTo(layers.prep);
+        if (hi) L.marker([hi.lat, hi.lon], { icon: L.divIcon({ className: "", html: `<div class="hiMk"><span>${Math.round(hi.ft)}</span></div>`, iconSize: [0, 0] }) }).bindTooltip("Highest point near leg " + (i + 1) + " (verify on chart)").addTo(layers.prep);
         // TOC / TOD
         (prof[i] || []).forEach((sg) => {
-          const pm = (nm, t) => L.marker(ll(Nav.along(a, b, Math.min(1, nm / len))), { icon: L.divIcon({ className: "", html: `<div class="prepMk">${t}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(layers.prep);
+          const pm = (nm, t) => { // short bar across the route line + plain label to the left of the course
+            const P = ll(Nav.along(a, b, Math.min(1, nm / len))); if (sl <= 1) return;
+            const ux = (pb.x - pa.x) / sl, uy = (pb.y - pa.y) / sl, nx = -uy, ny = ux, W = 40, c = W / 2, q = 8;
+            const bar = (x1, y1, x2, y2) => `x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}"`;
+            const px = map.latLngToLayerPoint(P);
+            add(L.marker(map.layerPointToLatLng(px), { icon: L.divIcon({ className: "pTick", iconSize: [W, W], iconAnchor: [c, c], html: `<svg width="${W}" height="${W}"><line ${bar(c - nx * q, c - ny * q, c + nx * q, c + ny * q)} stroke="#fff" stroke-opacity=".75" stroke-width="4.5"/><line ${bar(c - nx * q, c - ny * q, c + nx * q, c + ny * q)} stroke="#111" stroke-width="2.2"/></svg>` }), interactive: false, keyboard: false }));
+            mk(px, prepIcon("pTxt", 34, 14, `<span>${t}</span>`, -nx * 24, -ny * 24));
+          };
           if (sg.altTo > sg.altFrom + 1 && sg.distTo > 0.5) pm(sg.distTo, "TOC");
           if (sg.altTo < sg.altFrom - 1) pm(sg.distFrom, "TOD");
         });
