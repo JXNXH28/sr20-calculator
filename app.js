@@ -683,13 +683,14 @@
     seq = 0,
     timer = null;
 
-  async function preview(bytes) {
+  async function preview(bytes, printed) {
     const my = ++seq;
     const doc = await pdfjs.getDocument({ data: bytes.slice() }).promise;
     const host = $("#pages");
     const w = Math.min(host.clientWidth - 8, 820),
       dpr = window.devicePixelRatio || 1;
     const canvases = [];
+    const nTO = Math.ceil((printed ? printed.length : 0) / 2); // pages 1..nTO carry the T/O data sheets
     for (let n = 1; n <= doc.numPages; n++) {
       const pg = await doc.getPage(n);
       const base = pg.getViewport({ scale: 1 });
@@ -701,13 +702,172 @@
       cv.style.height = vp.height / dpr + "px";
       await pg.render({ canvasContext: cv.getContext("2d"), viewport: vp })
         .promise;
-      canvases.push(cv);
+      canvases.push(n <= nTO ? hotspotPage(cv, base, n - 1, printed) : cv);
     }
     if (my !== seq) return;
     if (!isRes()) return;
     host.replaceChildren(...canvases);
     delete host.dataset.ph;
+    xRefresh(printed);
   }
+
+  /* ---------- click a value on the T/O data sheet: how it was calculated ---------- */
+  // Text as printed by drawSheet for a field ("" = nothing printed, so no hotspot).
+  function shownText(S, key) {
+    const t = S.t,
+      l = S.l;
+    const noWx = !fin(S.wdir) && !fin(S.wspd) && !fin(S.qnh) && !fin(S.oat);
+    switch (key) {
+      case "dateac": case "apt": case "elev": case "rwy": case "len": case "trim":
+        return S[key] === undefined || S[key] === null ? "" : String(S[key]);
+      case "tow": return r0(S.tow);
+      case "vr": return r0(t.vr);
+      case "vlof": return r0(t.vlof);
+      case "tor": return r10(t.tor);
+      case "tod": return r10(t.tod);
+      case "roc": return r0(t.roc);
+      case "wind": return noWx ? "" : windStr(S.wdir, S.wspd, S.wgust);
+      case "cross":
+        if (noWx) return "";
+        if (isCalm(S.wdir, S.wspd)) return "0 / 0°";
+        if (!t.wind) return "";
+        {
+          const sd = (x) => (t.wind.vrb ? "" : side(x));
+          return `${r0(Math.abs(t.cross))}${sd(t.cross)} / ${fin(t.wca) ? r0(Math.abs(t.wca)) + "°" + sd(t.wca) : ""}`;
+        }
+      case "head":
+        if (noWx) return "";
+        if (isCalm(S.wdir, S.wspd)) return "HW 0";
+        return t.wind ? (t.head >= 0 ? `HW ${r0(t.head)}` : `TW ${r0(-t.head)}`) : "";
+      case "qnh": return qnhStr(S.qnh);
+      case "pa": return r0(t.pa);
+      case "ff": return fin(t.ff) ? r1(t.ff) : "";
+      case "oat": return fin(S.oat) ? String(S.oat) : "";
+      case "da": return r0(t.da);
+      case "ldw": return fin(S.ldw) ? `${r0(S.ldw)} / ${r0(l.vref)} / ${r0(l.vtgt)}` : "";
+      case "ltot": return fin(l.tot) ? `${r0(S.llen)} / ${r10(l.tot)}` : "";
+    }
+    return "";
+  }
+  const hasExplain = (S, f) => f.kind === "input" || !!(S[f.src] && S[f.src].explain && S[f.src].explain[f.out]);
+
+  // A page canvas wrapped with one transparent button per printed value (both sheets on the page).
+  // Hotspot box in form points: x-2 .. x+68 wide, from 3 pt above the label baseline down to 19 pt below it
+  // (covers the label line and the printed value); positions in % so they follow the canvas width.
+  const HS_PAD_X = 2, HS_UP = 3, HS_H = 22;
+  function hotspotPage(cv, base, n, printed) {
+    const wrap = document.createElement("div");
+    wrap.className = "pg";
+    wrap.appendChild(cv);
+    [0, 1].forEach((k) => {
+      const i = 2 * n + k,
+        S = printed[i];
+      if (!S) return;
+      const dy = k ? DY2 : 0;
+      Explain.FIELDS.forEach((f) => {
+        const txt = shownText(S, f.key);
+        if (txt === "" || !hasExplain(S, f)) return;
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "hs";
+        b.dataset.s = String(i);
+        b.dataset.k = f.key;
+        b.setAttribute("aria-pressed", "false");
+        b.setAttribute("aria-label", `${f.label}: ${txt} – show how it was calculated`);
+        const w = Math.max(f.w, 70) + HS_PAD_X;
+        b.style.left = ((f.x - HS_PAD_X) / base.width) * 100 + "%";
+        b.style.top = ((base.height - (f.ly + dy + HS_UP)) / base.height) * 100 + "%";
+        b.style.width = (w / base.width) * 100 + "%";
+        b.style.height = (HS_H / base.height) * 100 + "%";
+        wrap.appendChild(b);
+      });
+    });
+    return wrap;
+  }
+
+  let xSel = null, // { i, key } of the open explanation
+    xPrinted = null;
+  const xPanel = () => byId("explain");
+  function xSource(S, key) {
+    const edited = (ks) => ks.some((k) => state.edited[`${S.p}.${k}`]);
+    const map = { elev: ["elev"], rwy: ["rwy"], len: ["len"], wind: ["wdir", "wspd", "wgust"], qnh: ["qnh"], oat: ["oat"] };
+    if (map[key]) {
+      return edited(map[key]) ? "Edited by you" : "Fetched (METAR / airport data)";
+    }
+    if (key === "tow") return state.edited[`${S.p}.tow`] ? "Edited by you" : "Load sheet (ZFM + fuel × 6 lb/USG)";
+    if (key === "apt") return "Route";
+    return "Flight setting";
+  }
+  function xName(S, i) {
+    if (S.isD) return `Landing · ${S.apt || ""}`;
+    const leg = "Leg " + (parseInt(String(S.p).slice(1), 10) + 1);
+    if (state.sheetMode === "pair") return `${leg} · ${String(S.remarks || "").split("\n")[0]}`;
+    return `${leg} · ${[S.apt, S.rwy && "RWY " + S.rwy].filter(Boolean).join(" ")}`;
+  }
+  function xOpen(i, key, focus) {
+    const S = xPrinted && xPrinted[i],
+      f = Explain.F[key],
+      el = xPanel();
+    if (!S || !f) return xClose();
+    el.innerHTML = Explain.panelHTML(S, f, {
+      name: xName(S, i),
+      fmt: { r0, r1, r10 },
+      source: (k) => xSource(S, k),
+      shown: (fd) => shownText(S, fd.key),
+    });
+    el.hidden = false;
+    xSel = { i, key };
+    let hit = null;
+    document.querySelectorAll("#pages .hs").forEach((b) => {
+      const on = b.dataset.s === String(i) && b.dataset.k === key;
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+      if (on) hit = b;
+    });
+    if (hit && focus) hit.focus({ preventScroll: true });
+  }
+  function xClose() {
+    const sel = xSel;
+    xSel = null;
+    const el = xPanel();
+    el.hidden = true;
+    el.replaceChildren();
+    document.querySelectorAll("#pages .hs[aria-pressed=true]").forEach((b) => {
+      b.setAttribute("aria-pressed", "false");
+      if (sel && document.activeElement === document.body) b.focus({ preventScroll: true });
+    });
+  }
+  // after a re-render: recompute the open panel from the new numbers, or close it when the field is gone
+  function xRefresh(printed) {
+    xPrinted = printed;
+    if (!xSel) return;
+    if (document.querySelector(`#pages .hs[data-s="${xSel.i}"][data-k="${xSel.key}"]`)) xOpen(xSel.i, xSel.key, false);
+    else xClose();
+  }
+  function xStep(dir) {
+    if (!xSel) return;
+    const all = [...document.querySelectorAll(`#pages .hs[data-s="${xSel.i}"]`)];
+    const at = all.findIndex((b) => b.dataset.k === xSel.key);
+    const nx = all[at + dir];
+    if (nx) xOpen(xSel.i, nx.dataset.k, true);
+  }
+  byId("pages").addEventListener("click", (e) => {
+    const b = e.target.closest(".hs");
+    if (b) xOpen(+b.dataset.s, b.dataset.k, false);
+  });
+  byId("explain").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-x]");
+    if (!b) return;
+    if (b.dataset.x === "close") xClose();
+    else xStep(b.dataset.x === "prev" ? -1 : 1);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (!xSel || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+    if (e.key === "Escape" && !menuOpen()) xClose();
+    else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && e.target.closest && e.target.closest("#explain, .hs")) {
+      e.preventDefault();
+      xStep(e.key === "ArrowLeft" ? -1 : 1);
+    }
+  });
 
   const li = (x) => `<li>${esc(x)}</li>`;
   const tile = (label, value, sub, cls) =>
@@ -1185,12 +1345,13 @@
       host.innerHTML = '<p class="ph">Preparing the PDF…</p>';
       host.dataset.ph = "2";
     }
-    buildPdf(s, L, pdfSheets(sheets), occ)
+    const printed = pdfSheets(sheets);
+    buildPdf(s, L, printed, occ)
       .then((b) => {
         if (!isRes()) return;
         lastBytes = b;
         syncChrome();
-        return preview(b);
+        return preview(b, printed);
       })
       .catch((e) => {
         console.error(e);
