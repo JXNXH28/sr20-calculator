@@ -103,6 +103,8 @@ Set `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` in Verce
 
 **Local:** export the same three variables, `node server.js`, then open http://localhost:8765 (it refuses to start without them). Add `?noserver` to the URL to hide the autofill.
 
+**Offline / UI work:** `FAKE_AUTH=1 node server.js` needs no Supabase: a fake signed-in user (`dev/fake-auth.js`), calculations without tokens or history, and a calculated sample flight (KGYR → KBXK, N402AV) on first visit or with `?sample` in the URL. Local only; `dev/` is not deployed (`.vercelignore`).
+
 ## Files
 - `perf.js` calculations (tables, interpolation, mass & balance, leg weights), tested with `node test.js`
 - `app.js` form + PDF drawing, `autofill.js` form filling, `wx.js` weather selection and LAT limit checks (tested), `airports.js` LAT list, `fleet.js` BEM/CG, `api/aw/[ep].js` relay, `server.js` local server
