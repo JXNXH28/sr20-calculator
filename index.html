@@ -79,6 +79,34 @@ details.rw{border-top:1px solid var(--line)}details.rw summary{font-size:12px}
 .vw{margin-top:4px;color:var(--vno)}
 #pages{min-width:0;display:flex;flex-direction:column;align-items:center;gap:16px}
 #pages canvas{background:#fff;box-shadow:0 2px 10px #0003;max-width:100%}
+.pg{position:relative;max-width:100%}.pg canvas{display:block}
+.hs{position:absolute;padding:0;margin:0;border:0;border-radius:3px;background:transparent;cursor:pointer}
+.hs:hover,.hs:focus-visible{outline:2px solid var(--acc);background:#14305e14}
+.hs[aria-pressed=true]{outline:2px solid var(--acc);background:#14305e33}
+@media (prefers-color-scheme:dark){.hs:hover,.hs:focus-visible{background:#7fa6e61f}.hs[aria-pressed=true]{background:#7fa6e640}}
+#explain{position:fixed;top:0;right:0;bottom:0;width:min(420px,100vw);overflow:auto;background:var(--card);color:var(--fg);border-left:1px solid var(--line);box-shadow:-4px 0 18px #0004;padding:12px 14px 24px;z-index:20;font-size:13px}
+#explain[hidden]{display:none}
+#explain .xh{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
+#explain .xn{font-weight:700}#explain .xf{opacity:.75;font-size:12px}
+#explain .xbtns{display:flex;gap:4px}#explain .xbtns button{padding:2px 9px}
+#explain .xv{font-size:28px;font-weight:700;margin:8px 0 4px;font-variant-numeric:tabular-nums}#explain .xv small{font-size:13px;font-weight:400;margin-left:6px;opacity:.7}
+#explain .xt1{margin:10px 0 4px;font-size:13px}
+#explain .xsteps{list-style:none;margin:0;padding:0}
+#explain .xsteps li{display:grid;grid-template-columns:1fr auto;gap:0 8px;padding:5px 0;border-top:1px solid var(--line)}
+#explain .xsteps .xe{grid-column:1;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;opacity:.85;word-break:break-word}
+#explain .xsteps .xval{grid-row:1/3;grid-column:2;align-self:center;font-variant-numeric:tabular-nums;white-space:nowrap}
+#explain .xsteps .xlast{font-weight:700}
+#explain .xnotes{margin:8px 0;padding-left:18px;font-size:12px;color:#b9770e}
+#explain .xsrc{margin:6px 0;font-size:13px}
+#explain .xtw{overflow:auto;max-height:300px;margin-top:10px;border:1px solid var(--line)}
+#explain .xt{border-collapse:collapse;font-size:11px;font-variant-numeric:tabular-nums;font-family:ui-monospace,Menlo,monospace;width:100%}
+#explain .xt th,#explain .xt td{border:1px solid var(--line);padding:2px 5px;text-align:right}
+#explain .xt thead th{position:sticky;top:0;background:var(--card)}
+#explain .xt th{font-weight:700;background:var(--card)}
+#explain .xt td.used,#explain .xt th.used{background:#f5c84255;font-weight:700}
+#explain .xcap{margin:4px 0 0;font-size:11px;opacity:.8}#explain .xclamp{color:#b9770e}
+#explain .xint{margin:4px 0 0;padding-left:16px;font-size:11.5px;font-family:ui-monospace,Menlo,monospace}
+@media (max-width:700px){#explain{top:auto;left:0;width:auto;max-height:60vh;border-left:0;border-top:1px solid var(--line);box-shadow:0 -4px 18px #0004;border-radius:12px 12px 0 0}}
 #pre{width:100%;max-width:760px;display:flex;flex-direction:column;gap:10px}
 #preSlot:empty{display:none}#preSlot #pre{max-width:none}
 .preh{margin:0 2px;font-size:15px}.pren{margin:-4px 2px 0;font-size:12px;opacity:.75}
@@ -167,6 +195,7 @@ body{padding-bottom:calc(var(--mbar) + env(safe-area-inset-bottom,0px))}
   <div id="pages"></div>
 </div>
 <div id="mbar" aria-label="Quick action"></div>
+<aside id="explain" aria-label="How this value was calculated" hidden></aside>
 <div id="toast" role="status" hidden></div>
 <script src="/api/config.js"></script>
 <script src="/auth.js"></script>
@@ -177,6 +206,7 @@ body{padding-bottom:calc(var(--mbar) + env(safe-area-inset-bottom,0px))}
 <script src="fleet.js"></script>
 <script src="airports.js"></script>
 <script src="perf.js"></script>
+<script src="explain.js"></script>
 <script src="snapshot.js"></script>
 <script src="wx.js"></script>
 <script src="app.js"></script>

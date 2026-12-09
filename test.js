@@ -814,4 +814,34 @@ diff('snapshot sheetMode pair', base, chg({ sheetMode: 'pair' }));
   tst('hazardLabel tfr', S.hazardLabel(tfr) === 'TFR 6/1234 SFC\u201317999 ft', S.hazardLabel(tfr));
 }
 // ==== end hazards ====
+// ==== explain ====
+{
+  const tst = (name, ok, extra) => { if (!ok) fail++; console.log((ok ? 'ok   ' : 'FAIL ') + name + (ok ? '' : ' ' + (extra || ''))); };
+  const ex = P.takeoff({ elev: 0, qnh: 29.92, oat: 5, tow: 3150, wdir: 360, wspd: 12, hdg: 360, surf: 'dry', ac: true });
+  const last = (e) => e.steps[e.steps.length - 1].value;
+  eq('explain tor last step = tor', last(ex.explain.tor), ex.tor, 1e-9);
+  eq('explain tod last step = tod', last(ex.explain.tod), ex.tod, 1e-9);
+  eq('explain roc last step = roc', last(ex.explain.roc), ex.roc, 1e-9);
+  eq('explain pa', last(ex.explain.pa), ex.pa, 1e-9);
+  eq('explain da', last(ex.explain.da), ex.da, 1e-9);
+  const h = ex.explain.tor.tables[0].hit;
+  eq('tor hit col i0', h.c.i0, 0, 0); eq('tor hit col i1', h.c.i1, 1, 0); eq('tor hit col f', h.c.f, 0.5, 1e-9);
+  eq('tor hit row i0', h.r.i0, 0, 0);
+  const wmid = P.takeoff({ elev: 0, qnh: 29.92, oat: 0, tow: 2875 });
+  tst('explain next-higher weight note', wmid.explain.tor.notes.some((n) => /3150/.test(n) && /next higher/i.test(n)));
+  const hi = P.takeoff({ elev: 12000, qnh: 29.92, oat: 0, tow: 3150 });
+  tst('explain clamped', hi.explain.tor.tables[0].hit.r.clamped === true);
+  tst('explain absent without inputs', !('tor' in P.takeoff({ tow: 3150 }).explain));
+  const le = P.landing({ elev: 0, qnh: 29.92, oat: 20, w: 3150, flaps: 100, surf: 'wet' });
+  eq('explain landing tot', last(le.explain.tot), le.tot, 1e-9);
+  eq('explain landing gr', last(le.explain.gr), le.gr, 1e-9);
+  eq('explain vref', last(le.explain.vref), le.vref, 0);
+  const allNum = (X) => Object.values(X).every((e) => e.steps.every((s) => Number.isFinite(s.value) && !/NaN|undefined/.test(s.expr + s.label)));
+  tst('explain no NaN (full)', allNum(ex.explain) && allNum(le.explain), JSON.stringify(ex.explain).match(/.{20}(NaN|undefined).{20}/));
+  const sl = P.takeoff({ elev: 2000, qnh: 29.92, oat: 15, tow: 3000, slope: -1.5, surf: 'dry', wdir: 180, wspd: 3, hdg: 360, ac: true });
+  eq('explain tor (slope/tail)', last(sl.explain.tor), sl.tor, 1e-9); eq('explain tod (slope/tail)', last(sl.explain.tod), sl.tod, 1e-9);
+  const vv = P.takeoff({ elev: 0, qnh: 29.92, oat: 0, tow: 3150, wspd: 4, hdg: 360 });
+  tst('explain vrb no NaN', allNum(vv.explain), JSON.stringify(vv.explain.wind));
+}
+// ==== end explain ====
 console.log(fail ? fail + ' FAILED' : 'ALL PASS'); process.exit(fail ? 1 : 0);

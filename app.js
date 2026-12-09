@@ -414,24 +414,21 @@
   // T/O data sheet: label coordinates come from the form; value goes just below each label.
   const DY2 = -278.2; // second box offset
   function drawSheet(c, dy, S, occ) {
-    const v = (text, x, ly, o) =>
-      put(c, text, x, ly - 14 + dy, Object.assign({ size: 10, maxW: 66 }, o));
-    const C1 = 169.2,
-      C2 = 241.2,
-      C3 = 313.2,
-      C4 = 385.3;
+    const FM = Explain.F; // field positions (shared with the click-to-explain overlay)
+    const v = (text, key, o) =>
+      put(c, text, FM[key].x, FM[key].ly - 14 + dy, Object.assign({ size: 10, maxW: 66 }, o));
     const bad = (a, b) => (fin(a) && fin(b) && a > b ? { color: RED } : {});
     const t = S.t,
       l = S.l;
-    v(S.dateac, C1, 646.3, { size: 8.5 });
-    v(S.apt, C1, 622.5);
-    v(S.elev, C1, 598.9);
-    v(S.rwy, C1, 575.1);
-    v(S.len, C1, 551.4);
-    v(r0(S.tow), C2, 646.3);
-    v(S.trim, C2, 598.9);
-    v(r0(t.vr), C2, 575.1);
-    v(r0(t.vlof), C2, 551.4);
+    v(S.dateac, "dateac", { size: 8.5 });
+    v(S.apt, "apt");
+    v(S.elev, "elev");
+    v(S.rwy, "rwy");
+    v(S.len, "len");
+    v(r0(S.tow), "tow");
+    v(S.trim, "trim");
+    v(r0(t.vr), "vr");
+    v(r0(t.vlof), "vlof");
     if (occ >= 1 && occ <= 4) {
       const cx = 259.4 + 7.2 * (occ - 1) + 1.7,
         cy = 606.5 + dy + 2.1;
@@ -444,36 +441,34 @@
         borderWidth: 0.9,
       });
     }
-    v(r10(t.tor), C3, 646.3, bad(t.tor, S.lenN));
-    v(r10(t.tod), C3, 620.3, bad(t.tod, S.lenN));
-    v(r0(t.roc), C3, 559.1);
+    v(r10(t.tor), "tor", bad(t.tor, S.lenN));
+    v(r10(t.tod), "tod", bad(t.tod, S.lenN));
+    v(r0(t.roc), "roc");
     // nothing known about the weather yet: leave the wind boxes empty instead of printing CALM
     const noWx = !fin(S.wdir) && !fin(S.wspd) && !fin(S.qnh) && !fin(S.oat);
-    if (!noWx) v(windStr(S.wdir, S.wspd, S.wgust), C1, 526.0);
+    if (!noWx) v(windStr(S.wdir, S.wspd, S.wgust), "wind");
     if (noWx) {
       /* empty */
     } else if (isCalm(S.wdir, S.wspd)) {
-      v("0 / 0°", C1, 502.3);
-      v("HW 0", C1, 478.6);
+      v("0 / 0°", "cross");
+      v("HW 0", "head");
     } else if (t.wind) {
       const sd = (x) => (t.wind.vrb ? "" : side(x)); // variable wind has no side
       v(
         `${r0(Math.abs(t.cross))}${sd(t.cross)} / ${fin(t.wca) ? r0(Math.abs(t.wca)) + "°" + sd(t.wca) : ""}`,
-        C1,
-        502.3,
+        "cross",
       );
       v(
         t.head >= 0 ? `HW ${r0(t.head)}` : `TW ${r0(-t.head)}`,
-        C1,
-        478.6,
+        "head",
         t.head < 0 ? { color: RED } : {},
       );
     }
-    v(qnhStr(S.qnh), C2, 526.0);
-    v(r0(t.pa), C2, 502.3);
-    v(fin(t.ff) ? r1(t.ff) : "", C2, 478.6);
-    v(fin(S.oat) ? String(S.oat) : "", C3, 525.1);
-    v(r0(t.da), C3, 488.5);
+    v(qnhStr(S.qnh), "qnh");
+    v(r0(t.pa), "pa");
+    v(fin(t.ff) ? r1(t.ff) : "", "ff");
+    v(fin(S.oat) ? String(S.oat) : "", "oat");
+    v(r0(t.da), "da");
     // ATIS / remarks
     if (S.remarks) {
       wrap(c.bold, S.remarks, 8, 118)
@@ -483,15 +478,15 @@
     // landing data
     if (fin(S.ldw)) {
       const w = `${r0(S.ldw)} / ${r0(l.vref)} / ${r0(l.vtgt)}`;
-      put(c, w, C4, 502.3 - 14 + dy, { size: 10, maxW: 90 });
-      put(c, "F" + S.lflaps, C4 + 96, 502.3 - 14 + dy, { size: 7 });
+      put(c, w, FM.ldw.x, FM.ldw.ly - 14 + dy, { size: 10, maxW: 90 });
+      put(c, "F" + S.lflaps, FM.ldw.x + 96, FM.ldw.ly - 14 + dy, { size: 7 });
     }
     if (fin(l.tot)) {
       put(
         c,
         `${S.lapt ? S.lapt + "  " : ""}${r0(S.llen)} / ${r10(l.tot)}`,
-        C4,
-        478.6 - 14 + dy,
+        FM.ltot.x,
+        FM.ltot.ly - 14 + dy,
         Object.assign({ size: 10, maxW: 118 }, bad(l.tot, S.llen)),
       );
     }
@@ -688,13 +683,14 @@
     seq = 0,
     timer = null;
 
-  async function preview(bytes) {
+  async function preview(bytes, printed) {
     const my = ++seq;
     const doc = await pdfjs.getDocument({ data: bytes.slice() }).promise;
     const host = $("#pages");
     const w = Math.min(host.clientWidth - 8, 820),
       dpr = window.devicePixelRatio || 1;
     const canvases = [];
+    const nTO = Math.ceil((printed ? printed.length : 0) / 2); // pages 1..nTO carry the T/O data sheets
     for (let n = 1; n <= doc.numPages; n++) {
       const pg = await doc.getPage(n);
       const base = pg.getViewport({ scale: 1 });
@@ -706,13 +702,172 @@
       cv.style.height = vp.height / dpr + "px";
       await pg.render({ canvasContext: cv.getContext("2d"), viewport: vp })
         .promise;
-      canvases.push(cv);
+      canvases.push(n <= nTO ? hotspotPage(cv, base, n - 1, printed) : cv);
     }
     if (my !== seq) return;
     if (!isRes()) return;
     host.replaceChildren(...canvases);
     delete host.dataset.ph;
+    xRefresh(printed);
   }
+
+  /* ---------- click a value on the T/O data sheet: how it was calculated ---------- */
+  // Text as printed by drawSheet for a field ("" = nothing printed, so no hotspot).
+  function shownText(S, key) {
+    const t = S.t,
+      l = S.l;
+    const noWx = !fin(S.wdir) && !fin(S.wspd) && !fin(S.qnh) && !fin(S.oat);
+    switch (key) {
+      case "dateac": case "apt": case "elev": case "rwy": case "len": case "trim":
+        return S[key] === undefined || S[key] === null ? "" : String(S[key]);
+      case "tow": return r0(S.tow);
+      case "vr": return r0(t.vr);
+      case "vlof": return r0(t.vlof);
+      case "tor": return r10(t.tor);
+      case "tod": return r10(t.tod);
+      case "roc": return r0(t.roc);
+      case "wind": return noWx ? "" : windStr(S.wdir, S.wspd, S.wgust);
+      case "cross":
+        if (noWx) return "";
+        if (isCalm(S.wdir, S.wspd)) return "0 / 0°";
+        if (!t.wind) return "";
+        {
+          const sd = (x) => (t.wind.vrb ? "" : side(x));
+          return `${r0(Math.abs(t.cross))}${sd(t.cross)} / ${fin(t.wca) ? r0(Math.abs(t.wca)) + "°" + sd(t.wca) : ""}`;
+        }
+      case "head":
+        if (noWx) return "";
+        if (isCalm(S.wdir, S.wspd)) return "HW 0";
+        return t.wind ? (t.head >= 0 ? `HW ${r0(t.head)}` : `TW ${r0(-t.head)}`) : "";
+      case "qnh": return qnhStr(S.qnh);
+      case "pa": return r0(t.pa);
+      case "ff": return fin(t.ff) ? r1(t.ff) : "";
+      case "oat": return fin(S.oat) ? String(S.oat) : "";
+      case "da": return r0(t.da);
+      case "ldw": return fin(S.ldw) ? `${r0(S.ldw)} / ${r0(l.vref)} / ${r0(l.vtgt)}` : "";
+      case "ltot": return fin(l.tot) ? `${r0(S.llen)} / ${r10(l.tot)}` : "";
+    }
+    return "";
+  }
+  const hasExplain = (S, f) => f.kind === "input" || !!(S[f.src] && S[f.src].explain && S[f.src].explain[f.out]);
+
+  // A page canvas wrapped with one transparent button per printed value (both sheets on the page).
+  // Hotspot box in form points: x-2 .. x+68 wide, from 3 pt above the label baseline down to 19 pt below it
+  // (covers the label line and the printed value); positions in % so they follow the canvas width.
+  const HS_PAD_X = 2, HS_UP = 3, HS_H = 22;
+  function hotspotPage(cv, base, n, printed) {
+    const wrap = document.createElement("div");
+    wrap.className = "pg";
+    wrap.appendChild(cv);
+    [0, 1].forEach((k) => {
+      const i = 2 * n + k,
+        S = printed[i];
+      if (!S) return;
+      const dy = k ? DY2 : 0;
+      Explain.FIELDS.forEach((f) => {
+        const txt = shownText(S, f.key);
+        if (txt === "" || !hasExplain(S, f)) return;
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "hs";
+        b.dataset.s = String(i);
+        b.dataset.k = f.key;
+        b.setAttribute("aria-pressed", "false");
+        b.setAttribute("aria-label", `${f.label}: ${txt} – show how it was calculated`);
+        const w = Math.max(f.w, 70) + HS_PAD_X;
+        b.style.left = ((f.x - HS_PAD_X) / base.width) * 100 + "%";
+        b.style.top = ((base.height - (f.ly + dy + HS_UP)) / base.height) * 100 + "%";
+        b.style.width = (w / base.width) * 100 + "%";
+        b.style.height = (HS_H / base.height) * 100 + "%";
+        wrap.appendChild(b);
+      });
+    });
+    return wrap;
+  }
+
+  let xSel = null, // { i, key } of the open explanation
+    xPrinted = null;
+  const xPanel = () => byId("explain");
+  function xSource(S, key) {
+    const edited = (ks) => ks.some((k) => state.edited[`${S.p}.${k}`]);
+    const map = { elev: ["elev"], rwy: ["rwy"], len: ["len"], wind: ["wdir", "wspd", "wgust"], qnh: ["qnh"], oat: ["oat"] };
+    if (map[key]) {
+      return edited(map[key]) ? "Edited by you" : "Fetched (METAR / airport data)";
+    }
+    if (key === "tow") return state.edited[`${S.p}.tow`] ? "Edited by you" : "Load sheet (ZFM + fuel × 6 lb/USG)";
+    if (key === "apt") return "Route";
+    return "Flight setting";
+  }
+  function xName(S, i) {
+    if (S.isD) return `Landing · ${S.apt || ""}`;
+    const leg = "Leg " + (parseInt(String(S.p).slice(1), 10) + 1);
+    if (state.sheetMode === "pair") return `${leg} · ${String(S.remarks || "").split("\n")[0]}`;
+    return `${leg} · ${[S.apt, S.rwy && "RWY " + S.rwy].filter(Boolean).join(" ")}`;
+  }
+  function xOpen(i, key, focus) {
+    const S = xPrinted && xPrinted[i],
+      f = Explain.F[key],
+      el = xPanel();
+    if (!S || !f) return xClose();
+    el.innerHTML = Explain.panelHTML(S, f, {
+      name: xName(S, i),
+      fmt: { r0, r1, r10 },
+      source: (k) => xSource(S, k),
+      shown: (fd) => shownText(S, fd.key),
+    });
+    el.hidden = false;
+    xSel = { i, key };
+    let hit = null;
+    document.querySelectorAll("#pages .hs").forEach((b) => {
+      const on = b.dataset.s === String(i) && b.dataset.k === key;
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+      if (on) hit = b;
+    });
+    if (hit && focus) hit.focus({ preventScroll: true });
+  }
+  function xClose() {
+    const sel = xSel;
+    xSel = null;
+    const el = xPanel();
+    el.hidden = true;
+    el.replaceChildren();
+    document.querySelectorAll("#pages .hs[aria-pressed=true]").forEach((b) => {
+      b.setAttribute("aria-pressed", "false");
+      if (sel && document.activeElement === document.body) b.focus({ preventScroll: true });
+    });
+  }
+  // after a re-render: recompute the open panel from the new numbers, or close it when the field is gone
+  function xRefresh(printed) {
+    xPrinted = printed;
+    if (!xSel) return;
+    if (document.querySelector(`#pages .hs[data-s="${xSel.i}"][data-k="${xSel.key}"]`)) xOpen(xSel.i, xSel.key, false);
+    else xClose();
+  }
+  function xStep(dir) {
+    if (!xSel) return;
+    const all = [...document.querySelectorAll(`#pages .hs[data-s="${xSel.i}"]`)];
+    const at = all.findIndex((b) => b.dataset.k === xSel.key);
+    const nx = all[at + dir];
+    if (nx) xOpen(xSel.i, nx.dataset.k, true);
+  }
+  byId("pages").addEventListener("click", (e) => {
+    const b = e.target.closest(".hs");
+    if (b) xOpen(+b.dataset.s, b.dataset.k, false);
+  });
+  byId("explain").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-x]");
+    if (!b) return;
+    if (b.dataset.x === "close") xClose();
+    else xStep(b.dataset.x === "prev" ? -1 : 1);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (!xSel || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+    if (e.key === "Escape" && !menuOpen()) xClose();
+    else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && e.target.closest && e.target.closest("#explain, .hs")) {
+      e.preventDefault();
+      xStep(e.key === "ArrowLeft" ? -1 : 1);
+    }
+  });
 
   const li = (x) => `<li>${esc(x)}</li>`;
   const tile = (label, value, sub, cls) =>
@@ -1190,12 +1345,13 @@
       host.innerHTML = '<p class="ph">Preparing the PDF…</p>';
       host.dataset.ph = "2";
     }
-    buildPdf(s, L, pdfSheets(sheets), occ)
+    const printed = pdfSheets(sheets);
+    buildPdf(s, L, printed, occ)
       .then((b) => {
         if (!isRes()) return;
         lastBytes = b;
         syncChrome();
-        return preview(b);
+        return preview(b, printed);
       })
       .catch((e) => {
         console.error(e);
