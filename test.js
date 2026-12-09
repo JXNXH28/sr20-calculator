@@ -413,11 +413,15 @@ diff('snapshot sheetMode pair', base, chg({ sheetMode: 'pair' }));
   eq('fixed leg covers', OP.covers(fx).join() === '0,4,5' ? 1 : 0, 1, 0);
   eq('non-fixed leg covers all XXX', OP.covers(mkLog(2)).join() === '0,1,2,3,4,5' ? 1 : 0, 1, 0);
   eq('non-fixed leg prints GS and WCA', OP.layout(mkLog(2), hdr).filter((it) => it.text === '105' || it.text === '-4').length >= 2 ? 1 : 0, 1, 0);
-  // long name truncated to the cell
+  // a single word far too long for the cell
   const LL = OP.layout({ rows: [mkRow(0, { name: 'A'.repeat(30), ident: 'A'.repeat(30) })], totals: { eet: 7, trip: 1.5 } }, hdr);
-  const ln = LL.find((it) => /^A+$/.test(it.text));
-  eq('long WPT name fits cell', ln.text.length * ln.size * 0.5 <= OP.cell('left', 0, 'wpt', 0).x1 - OP.cell('left', 0, 'wpt', 0).x0 ? 1 : 0, 1, 0);
-  console.log((ln.text.length < 30 ? 'ok   ' : 'FAIL ') + 'long WPT name truncated'); if (ln.text.length >= 30) fail++;
+  const wl = LL.filter((it) => /^A+-?$/.test(it.text));
+  const wcell = OP.cell('left', 0, 'wpt', 0);
+  eq('long WPT name uses 3 lines', wl.length, 3, 0);
+  eq('long WPT name lines fit cell', wl.every((it) => it.text.length * it.size * 0.5 <= wcell.x1 - wcell.x0 - 2) ? 1 : 0, 1, 0);
+  // 30 capitals cannot fit 3 lines at 5.5 pt even hyphen-broken: as many letters as fit, never more than the cell
+  const nA = wl.reduce((n, it) => n + it.text.replace('-', '').length, 0);
+  console.log((nA >= 20 && nA <= 30 ? 'ok   ' : 'FAIL ') + 'long WPT word hyphen-broken over 3 lines (' + nA + ' of 30 letters)'); if (!(nA >= 20 && nA <= 30)) fail++;
   // wind error leg and non-finite values: never NaN/undefined
   const bad = { rows: [mkRow(0, { error: 'wind', gs: NaN, wca: undefined, eet: NaN, legFuel: NaN, plFuel: NaN, minFuel: NaN, pto: undefined, dist: Infinity }), mkRow(1, { mc: NaN, alt: undefined, msa: null })], totals: { eet: NaN, trip: NaN } };
   const hb = Object.assign({}, hdr, { cruiseFf: NaN, takeoffFuel: undefined, magWind: 'NaN/undefined' });
@@ -451,6 +455,36 @@ diff('snapshot sheetMode pair', base, chg({ sheetMode: 'pair' }));
   console.log((ok ? 'ok   ' : 'FAIL ') + 'OFP buildPdf bytes ' + out.join(' ')); if (!ok) fail++;
 }
 // ==== end print ====
+// ==== wpt wrap tests (OFP) ====
+{
+  const OPW = require('./ofpprint.js');
+  const tst = (name, ok, extra) => { if (!ok) fail++; console.log((ok ? 'ok   ' : 'FAIL ') + name + (ok ? '' : ' ' + (extra || ''))); };
+  const hdrW = { from: 'KGYR', to: 'KE63' };
+  const oneRow = (o) => ({ rows: [Object.assign({ name: 'PT0', ident: 'PT0', alt: 5500, msa: 6000, mc: 90, dist: 12.3, wca: -4, gs: 105, eet: 7, pto: '1013', legFuel: 1.5, plFuel: 50.0, minFuel: 20.1, fixed: null, pattern: null }, o)], totals: { eet: 7, trip: 1 } });
+  // WPT items of leg 1 (left side): the items whose box is the whole WPT cell, top row first
+  const wptItems = (log) => {
+    const b = OPW.cell('left', 0, 'wpt', 'both');
+    const cx = (b.x0 + b.x1) / 2;
+    return OPW.layout(log, hdrW).filter((it) => it.x0 === b.x0 && it.cx === cx && it.y >= b.y0 - 0.01 && it.y <= b.y1 + 0.01).sort((p, q) => q.y - p.y);
+  };
+  const joinWpt = (its) => its.slice(1).reduce((a, it) => (a.endsWith('-') ? a.slice(0, -1) + it.text : a + ' ' + it.text), its[0] ? its[0].text : '');
+  for (const name of ['GILA CROSSING 1NM SW', 'WATERMAN WASH 1NM NE', 'HASSAYAMPA GRAVEL PIT']) {
+    const its = wptItems(oneRow({ name, ident: 'GCX' }));
+    tst('wpt long name joins back: ' + name, joinWpt(its) === name, JSON.stringify(its.map((i) => i.text)));
+    tst('wpt long name uses 2 or 3 lines: ' + name, its.length === 2 || its.length === 3, its.length);
+    tst('wpt long name size >= 5.5: ' + name, its.every((i) => i.size >= 5.5), its.map((i) => i.size).join(' '));
+    tst('wpt long name same size on all lines: ' + name, its.every((i) => i.size === its[0].size));
+    const wb = OPW.cell('left', 0, 'wpt', 'both');
+    tst('wpt long name inside merged box: ' + name, its.every((i) => i.y >= wb.y0 && i.y <= wb.y1), JSON.stringify([wb.y0, wb.y1, its.map((i) => i.y)]));
+    tst('wpt long name has no ident line: ' + name, !its.some((i) => /^\(/.test(i.text)));
+  }
+  const pir = wptItems(oneRow({ name: 'PIR', ident: 'PIRX' }));
+  tst('wpt short name one line + ident', pir.length === 2 && pir[0].text === 'PIR' && pir[1].text === '(PIRX)', JSON.stringify(pir.map((i) => i.text)));
+  tst('wpt short name ident size 6.5', pir.length === 2 && pir[1].size === 6.5);
+  const same = wptItems(oneRow({ name: 'PIR', ident: 'PIR' }));
+  tst('wpt short name no ident when same', same.length === 1 && same[0].text === 'PIR');
+}
+// ==== end wpt wrap ====
 // ==== ffurl tests (OFP) ====
 {
   const OPF = require('./ofpprint.js');
@@ -844,4 +878,94 @@ diff('snapshot sheetMode pair', base, chg({ sheetMode: 'pair' }));
   tst('explain vrb no NaN', allNum(vv.explain), JSON.stringify(vv.explain.wind));
 }
 // ==== end explain ====
+// ==== OFP explain traces ====
+{
+  const Nav = require('./nav.js');
+  const tst = (name, ok, extra) => { if (!ok) fail++; console.log((ok ? 'ok   ' : 'FAIL ') + name + (ok ? '' : ' ' + (extra || ''))); };
+  const clean = (e) => !/NaN|undefined|Infinity|\[object/.test(JSON.stringify(e));
+  const walk = (name, e, want) => {
+    tst(name + ' exists', !!e && Array.isArray(e.steps));
+    if (!e || !e.steps) return;
+    tst(name + ' steps non-empty, shape', e.steps.length > 0 && typeof e.title === 'string' && Array.isArray(e.notes) && e.steps.every((st) => typeof st.label === 'string' && typeof st.expr === 'string' && typeof st.value === 'number'));
+    tst(name + ' no NaN/undefined', clean(e), JSON.stringify(e));
+    eq(name + ' last step = shown', e.steps[e.steps.length - 1].value, want, 1e-9);
+  };
+  const ofp = Nav.computeOfp({ toTime: '1006', takeoffFuel: 54.5, reserveMin: 30, cruiseFf: 12.7, rows: [
+    { name: 'PIR', alt: 2700, msa: 6000, mc: null, dist: 5, tas: 146, ff: 12.9, fixed: { min: 5, nm: 5 } },
+    { name: 'Gila Crossing', alt: 2700, msa: 6000, mc: 121, dist: 10, wdir: 250, wspd: 8, tas: 146, ff: 12.9, prevAlt: 2700 },
+    { name: 'North Test Track', alt: 5500, msa: 5500, mc: 124, dist: 18, wdir: 240, wspd: 8, tas: 150, ff: 12.8, prevAlt: 2700 },
+    { name: 'Motown', alt: 6500, msa: 4000, mc: 235, dist: 19, wdir: 240, wspd: 10, tas: 151, ff: 12.7, prevAlt: 5500, pattern: { airwork: 30 } },
+    { name: 'Tire Farm', alt: 6500, msa: 4500, mc: 309, dist: 8, wdir: 240, wspd: 10, tas: 151, ff: 12.9, prevAlt: 6500 },
+    { name: 'E63', alt: 1600, msa: 4500, mc: 245, dist: 16, wdir: 250, wspd: 10, tas: 151, ff: 12.7, prevAlt: 6500, pattern: { touchGo: 3, fullStop: true }, extraMin: 10, extraHow: 'Power Plant DEP into KGEU' }
+  ] });
+  ofp.rows.forEach((r, i) => {
+    const n = 'explain leg ' + (i + 1) + ' ';
+    walk(n + 'eet', r.explain.eet, r.eet); walk(n + 'legFuel', r.explain.legFuel, r.legFuel);
+    walk(n + 'plFuel', r.explain.plFuel, r.plFuel); walk(n + 'minFuel', r.explain.minFuel, r.minFuel);
+    walk(n + 'pto', r.explain.pto, Number(r.pto));
+    if (!r.fixed) { walk(n + 'wca', r.explain.wca, r.wca); walk(n + 'gs', r.explain.gs, r.gs); }
+    else tst(n + 'fixed leg has no wca/gs trace', !r.explain.wca && !r.explain.gs);
+    if (r.extra.min) walk(n + 'extra', r.explain.extra, r.extra.min); else tst(n + 'no extra trace', !r.explain.extra);
+    tst(n + 'how strings kept', typeof r.how.eet === 'string' && typeof r.how.legFuel === 'string');
+  });
+  tst('explain leg 4 climb in eet', /Climb/.test(JSON.stringify(ofp.rows[3].explain.eet.steps)));
+  tst('explain leg 1 cites B02 p42', /B02 p42/.test(JSON.stringify(ofp.rows[0].explain.eet.notes)));
+  // error row: no traces with NaN
+  const bad = Nav.computeOfp({ toTime: '1006', takeoffFuel: 50, reserveMin: 30, cruiseFf: 12.7, rows: [
+    { name: 'A', alt: 5500, mc: 90, dist: 10, wdir: 0, wspd: 120, tas: 100, ff: 12.7 }, { name: 'B', alt: 5500, mc: 90, dist: 10, wdir: 90, wspd: 0, tas: 100, ff: 12.7 }] });
+  tst('explain error row clean', clean(bad.rows.map((r) => r.explain)), JSON.stringify(bad.rows.map((r) => r.explain)));
+  walk('explain error row minFuel', bad.rows[0].explain.minFuel, bad.rows[0].minFuel);
+  // helpers
+  walk('explainMc', Nav.explainMc({ tc: 101.4, variation: 10.2, mc: 91 }), 91);
+  walk('explainMc wrap', Nav.explainMc({ tc: 3, variation: 10, mc: 353 }), 353);
+  walk('explainDist raw', Nav.explainDist({ raw: 17.6, dist: 18 }), 18);
+  walk('explainDist fixed', Nav.explainDist({ raw: 5.1, dist: 5, fixedNm: 5, procName: 'PIR' }), 5);
+  walk('explainMsa auto', Nav.explainMsa({ highFt: 4512, msa: Nav.msa(4512), lat: 33.4, lon: -112.1 }), 6000);
+  walk('explainMsa entered', Nav.explainMsa({ msa: 6000, entered: 7000 }), 7000);
+  walk('explainPto', Nav.explainPto({ toTime: '1006', cumEet: 93, pto: Nav.addHHMM('1006', 93) }), 1139);
+  const tt = Nav.explainTotals(ofp);
+  walk('explainTotals totEet', tt.totEet, ofp.totals.eet); walk('explainTotals totTrip', tt.totTrip, ofp.totals.trip);
+  walk('explainCruiseFf', Nav.explainCruiseFf({ ff: 12.7, alt: 5500, dist: 18 }), 12.7);
+  walk('explainCruiseFf typed', Nav.explainCruiseFf({ ff: 13, override: 13 }), 13);
+  walk('explainMagWind', Nav.explainMagWind({ wdir: 243, wspd: 9.6, alt: 5500, str: '240/10' }), 10);
+  // cruise() trace
+  [{ pa: 5500, isaDev: 10 }, { pa: 2000, isaDev: -30, pwr: 90 }, { pa: 14000, isaDev: 30, pwr: 50 }, { pa: 20000, isaDev: 35, pwr: 40 }, { pa: 900, isaDev: 0, pwr: 65 }].forEach((a) => {
+    const c = P.cruise(a), n = 'explain cruise PA' + a.pa + ' ISA' + a.isaDev + ' ';
+    walk(n + 'tas', c.explain.tas, c.tas); walk(n + 'ff', c.explain.ff, c.ff);
+    tst(n + 'tables', c.explain.tas.tables.length >= 1 && c.explain.tas.tables.every((t) => t.rows.length === t.grid.length));
+  });
+  const c0 = P.cruise({ pa: 5500, isaDev: 10 });
+  eq('cruise unchanged tas', c0.tas, 152, 0); eq('cruise unchanged ff', c0.ff, 12.6, 0);
+}
+// ==== end OFP explain ====
+// ==== OfpPrint.fields (click-to-explain overlay) ====
+{
+  const tst = (name, ok) => { if (!ok) fail++; console.log((ok ? 'ok   ' : 'FAIL ') + name); };
+  const OP = require('./ofpprint.js');
+  const mkRow = (i, o) => Object.assign({ name: 'PT' + i, ident: 'PT' + i, alt: 5500, msa: 6000, mc: 90 + i, dist: 12, wca: -4, gs: 105, eet: 7, pto: '1013', legFuel: 1.5, plFuel: 50.0, minFuel: 20.1, fixed: null }, o || {});
+  const log = { rows: Array.from({ length: 6 }, (_, i) => mkRow(i)), totals: { eet: 49, trip: 10.5 } };
+  const hdr = { from: 'KGYR', to: 'KE63', toTime: '1006', cruiseFf: 12.7, magWind: '250/10', takeoffFuel: 54.5 };
+  const F = OP.fields(log, hdr);
+  const inPage = (b) => b.x0 >= 0 && b.y0 >= 0 && b.x1 <= OP.PAGE_W && b.y1 <= OP.PAGE_H && b.x1 > b.x0 && b.y1 > b.y0;
+  tst('fields: every box inside the page', F.every((f) => inPage(f.box)));
+  const legKeys = ['alt', 'msa', 'mc', 'wca', 'gs', 'dist', 'eet', 'pto', 'legFuel', 'plFuel', 'minFuel'];
+  for (let i = 0; i < 6; i++) tst('fields: leg ' + (i + 1) + ' has all ' + legKeys.length + ' keys', legKeys.every((k) => F.some((f) => f.row === i && f.key === k)));
+  ['cruiseFf', 'magWind', 'takeoffFuel', 'totEet', 'totTrip'].forEach((k) => tst('fields: header key ' + k, F.some((f) => f.row === null && f.key === k)));
+  eq('fields: count 6 legs', F.length, 6 * 11 + 5, 0);
+  // every ladder value layout() prints lies inside the box of some field of that leg (same geometry)
+  const L = OP.layout(log, hdr);
+  const mid = (it) => ({ x: it.cx != null && it.align === 'c' ? it.cx : it.x + 2, y: it.y + it.size * 0.3 });
+  const covered = (txt) => { const it = L.find((q) => q.text === txt); if (!it) return false; const p = mid(it); return F.some((f) => p.x >= f.box.x0 && p.x <= f.box.x1 && p.y >= f.box.y0 && p.y <= f.box.y1); };
+  ['5500', '6000', '091', '-4', '105', '12', ':07', '1013', '1.5', '50.0', '20.1', '12.7', '250/10', '54.5', '49', '10.5'].forEach((t) => tst('fields: printed "' + t + '" lies in a field box', covered(t)));
+  // leg 12 and later are on the right ladder, in the page; the 19th leg gets no field
+  const big = { rows: Array.from({ length: 19 }, (_, i) => mkRow(i)), totals: { eet: 1, trip: 1 } };
+  const FB = OP.fields(big, hdr);
+  tst('fields: leg 12 on the right ladder', FB.find((f) => f.row === 11 && f.key === 'alt').box.x0 > 396);
+  tst('fields: max 18 legs', !FB.some((f) => f.row >= 18));
+  // fixed first leg: Dep (mc) but no wca / gs; wind error row: nothing but alt/msa/mc/dist
+  const FX = OP.fields({ rows: [mkRow(0, { fixed: { min: 5, nm: 5 }, wca: null, gs: null }), mkRow(1, { error: 'wind', gs: null, eet: null, wca: null })], totals: {} }, hdr);
+  tst('fields: fixed leg has mc, no wca/gs', FX.some((f) => f.row === 0 && f.key === 'mc') && !FX.some((f) => f.row === 0 && (f.key === 'wca' || f.key === 'gs')));
+  tst('fields: wind error leg has no eet/fuel/pto', !FX.some((f) => f.row === 1 && ['eet', 'legFuel', 'plFuel', 'minFuel', 'pto', 'gs', 'wca'].includes(f.key)));
+}
+// ==== end OfpPrint.fields ====
 console.log(fail ? fail + ' FAILED' : 'ALL PASS'); process.exit(fail ? 1 : 0);

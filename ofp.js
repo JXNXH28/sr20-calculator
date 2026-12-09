@@ -113,6 +113,95 @@
     document.addEventListener("click", (e) => { if (!e.target.closest("[data-how]")) howEl.hidden = true; });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") howEl.hidden = true; });
 
+    /* ===================================================== inspector: how a value was calculated ===================================================== */
+    // Panel (explain.js panelHTML, same as the T/O sheet) for the leg table chips and the PDF preview hotspots.
+    // Selection = "row:key" (row = leg index) or "h:key" (header / totals). Entries live in calc.rows[i].explain and calc.xHdr.
+    const xEl = byId("explain");
+    let xSel = null;
+    const xi0 = (n) => (isNum(n) ? String(Math.round(n)) : "");
+    const LEG_X = [ // key, label, kind ('input' = source line only), printed text
+      ["alt", "Altitude", "calc", (r) => xi0(r.alt)], ["tas", "True airspeed", "calc", (r) => xi0(r.tas)], ["ff", "Fuel flow", "calc", (r) => (isNum(r.ffRow) ? String(r.ffRow) : "")],
+      ["msa", "MSA", "calc", (r) => xi0(effMsa(r.pt))], ["mc", "Magnetic course", "calc", (r) => (isNum(r.mc) ? p3(r.mc) : "")],
+      ["wind", "Wind (MAG)", "input", (r) => (r.hasWind ? p3(r.wdir) + "/" + Math.round(r.wspd) : "calm")],
+      ["wca", "Wind correction angle", "calc", (r) => (isNum(r.wca) ? (r.wca > 0 ? "+" : "") + r.wca : "")], ["gs", "Ground speed", "calc", (r) => xi0(r.gs)],
+      ["dist", "Distance", "calc", (r) => xi0(r.dist)], ["eet", "Leg EET", "calc", (r) => fmtMin(r.eet)], ["extra", "Approach / airwork", "calc", (r) => (r.extra ? "+" + r.extra.min + " min" : "")],
+      ["pto", "PTO", "calc", (r) => r.pto || ""], ["legFuel", "Leg fuel", "calc", (r) => f1(r.legFuel)], ["plFuel", "Planned fuel remaining", "calc", (r) => f1(r.plFuel)],
+      ["minFuel", "Minimum fuel", "calc", (r) => f1(r.minFuel)],
+    ];
+    const HDR_X = [
+      ["totEet", "Total EET", "calc", () => fmtMin(calc.out.totals.eet)], ["totTrip", "Trip fuel", "calc", () => f1(calc.out.totals.trip)],
+      ["cruiseFf", "Cruise fuel flow", "calc", () => String(calc.cruiseFf)], ["magWind", "Cruise MAG W/V", "calc", () => calc.header.magWind || ""],
+      ["takeoffFuel", "Takeoff fuel", "input", () => (isNum(state.takeoffFuel) ? f1(state.takeoffFuel) : "")],
+    ];
+    const xParse = (sel) => { const m = /^(h|\d+):(\w+)$/.exec(sel || ""); return m ? { row: m[1] === "h" ? null : +m[1], key: m[2] } : null; };
+    const xRowObj = (row) => (row == null ? { explain: calc.xHdr || {} } : calc.rows && calc.rows[row]);
+    // fields of a leg (or the header) that can be explained now
+    function xFields(row) {
+      const R = xRowObj(row); if (!R || !calc.out) return [];
+      return (row == null ? HDR_X : LEG_X).filter(([key, , kind]) => (kind === "input" ? (row == null || (key === "wind" && !R.fixed)) : !!(R.explain && R.explain[key])))
+        .map(([key, label, kind, txt]) => ({ key, label, kind, src: "r", out: key, fmt: "", txt: txt(R) }));
+    }
+    function xHas(row, key) {
+      const r = row === "h" ? null : row;
+      return xFields(r).some((f) => f.key === key && f.kind === "calc");
+    }
+    function xSource(row, key) {
+      if (key === "takeoffFuel") return "Entered by you (Takeoff fuel in Flight). Trip fuel and the planned fuel are calculated from it.";
+      const R = xRowObj(row);
+      return key === "wind" && R ? "Wind source: " + R.windSrc : "Entered by you";
+    }
+    const xDlg = () => (xEl.parentElement && xEl.parentElement.tagName === "DIALOG" ? xEl.parentElement : null);
+    function xMark() {
+      const cur = xSel ? (xSel.row == null ? "h" : xSel.row) + ":" + xSel.key : "";
+      document.querySelectorAll("[data-xk]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.xk === cur ? "true" : "false"));
+    }
+    function xOpen(sel, focus) {
+      const p = typeof sel === "string" ? xParse(sel) : sel;
+      const f = p && xFields(p.row).find((q) => q.key === p.key);
+      if (!f) return xClose();
+      const R = xRowObj(p.row);
+      xEl.innerHTML = Explain.panelHTML({ r: R }, f, { name: p.row == null ? `${state.dep} → ${state.dest} · totals` : `Leg ${p.row + 1} · ${R.name}`, fmt: {}, source: (k) => xSource(p.row, k), shown: (fd) => fd.txt });
+      xEl.hidden = false; xSel = { row: p.row, key: p.key };
+      const dlg = xDlg();
+      xEl.classList.toggle("pv", !!dlg); if (dlg) dlg.classList.add("xo");
+      xMark();
+      const hit = (dlg || document).querySelector(`[data-xk="${p.row == null ? "h" : p.row}:${p.key}"]`);
+      if (hit && focus) hit.focus({ preventScroll: true });
+      if (hit && hit.scrollIntoView && !dlg) hit.scrollIntoView({ block: "nearest" });
+    }
+    function xClose() {
+      const was = xSel; xSel = null;
+      xEl.hidden = true; xEl.replaceChildren();
+      const dlg = xDlg();
+      if (dlg) dlg.classList.remove("xo");
+      const hit = was && (dlg || document).querySelector(`[data-xk="${was.row == null ? "h" : was.row}:${was.key}"]`);
+      xMark();
+      if (hit && !dlg && document.activeElement === document.body) hit.focus({ preventScroll: true });
+    }
+    // after a recompute: refresh the open panel from the new numbers, or close it when the value is gone
+    function xRefresh() {
+      if (!xSel) return;
+      if (xFields(xSel.row).some((f) => f.key === xSel.key)) xOpen(xSel, false); else xClose();
+    }
+    function xStep(dir) {
+      if (!xSel) return;
+      const fl = xFields(xSel.row), at = fl.findIndex((f) => f.key === xSel.key), nx = fl[at + dir];
+      if (nx) xOpen({ row: xSel.row, key: nx.key }, true);
+    }
+    xEl.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-x]"); if (!b) return;
+      if (b.dataset.x === "close") xClose(); else xStep(b.dataset.x === "prev" ? -1 : 1);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (!xSel || e.defaultPrevented) return;
+      if (e.key === "Escape") {
+        const dl = e.target.closest && e.target.closest("dialog"); // another modal (rename, options) gets its own Esc
+        if (dl && !dl.contains(xEl)) return;
+        e.preventDefault(); e.stopPropagation(); xClose();
+      }
+      else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && e.target.closest && e.target.closest("#explain, [data-xk]")) { e.preventDefault(); xStep(e.key === "ArrowLeft" ? -1 : 1); }
+    }, true);
+
     /* ===================================================== chrome: account menu, tokens ===================================================== */
     const tokens = () => (profile && Number.isFinite(+profile.tokens) ? +profile.tokens : 0);
     function syncChrome() {
@@ -224,6 +313,19 @@
     const tileOpts = { maxNativeZoom: 12 - R, maxZoom: 14 + R, attribution: "FAA", keepBuffer: 3, detectRetina: true };
     const OSM_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors';
     const OSM_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+    // Hover boxes live in their own pane above every marker, label and permanent tooltip (marker 600, tooltip 650).
+    map.createPane("hoverTip"); map.getPane("hoverTip").style.zIndex = 700;
+    // One hover box at a time: the airspace box is closed whenever a marker/checkpoint tooltip opens or the pointer is over a (click-through) leg/prep label.
+    let overOwn = 0;
+    const closeAirspaceTips = () => { if (layers.airspace) layers.airspace.eachLayer((l) => l.closeTooltip && l.closeTooltip()); };
+    map.on("tooltipopen", (e) => { const o = e.tooltip.options; if (!o.permanent && o.className !== "asTip") { overOwn++; closeAirspaceTips(); } });
+    map.on("tooltipclose", (e) => { const o = e.tooltip.options; if (!o.permanent && o.className !== "asTip") overOwn = Math.max(0, overOwn - 1); });
+    let overLbl = false;
+    map.on("mousemove", (e) => {
+      const x = e.originalEvent.clientX, y = e.originalEvent.clientY;
+      overLbl = [...map.getContainer().querySelectorAll(".legLbl, .pTxt")].some((el) => { const r = el.getBoundingClientRect(); return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; });
+      if (overLbl) closeAirspaceTips();
+    });
     map.createPane("osmOverlay"); map.getPane("osmOverlay").style.zIndex = 250; // above the chart tiles (200), below airspace/route/markers (400+)
     const tiles = {
       tac: L.tileLayer(tileUrl("VFR_Terminal"), tileOpts), sect: L.tileLayer(tileUrl("VFR_Sectional"), tileOpts),
@@ -261,15 +363,19 @@
     }
     let osmOverlay = null;
     let baseMode = ["auto", "tac", "sect", "osm"].includes(lsGet("ofp.base")) ? lsGet("ofp.base") : "auto";
-    let tacBad = null, tacErr = 0, curLayer = null;
+    let tacBad = null, tacErr = 0, curLayer = null, curUnder = null;
     function applyBase() {
       const want = baseMode === "tac" ? "tac" : baseMode === "sect" ? "sect" : baseMode === "osm" ? "osm" : tacBad || map.getZoom() < 10 ? "sect" : "tac";
       const layer = layerFor(want);
       if (layer !== curLayer) {
-        if (curLayer) map.removeLayer(curLayer);
+        if (curLayer && curLayer !== curUnder) map.removeLayer(curLayer);
         map.setMaxZoom(want === "osm" ? 17 : 14);
         layer.addTo(map); layer.bringToBack(); curLayer = layer;
       }
+      // Auto: the FAA sectional always sits under the TAC (or a hosted layer with bounds), so tiles the top layer lacks reveal it instead of grey.
+      const under = baseMode === "auto" && curLayer !== tiles.sect ? tiles.sect : null;
+      if (under !== curUnder) { if (curUnder && curUnder !== curLayer) map.removeLayer(curUnder); curUnder = under; if (under) under.addTo(map); }
+      if (curUnder) { curUnder.setZIndex(1); curLayer.setZIndex(2); } else curLayer.setZIndex(1);
       $$("#mapctl [data-base]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.base === baseMode)));
     }
     tiles.tac.on("tileerror", () => {
@@ -331,6 +437,7 @@
       const k = e.target.dataset.layer; if (!k) return;
       layerOn[k] = e.target.checked; lsSet("ofp.layers", JSON.stringify(layerOn));
       if (e.target.checked) layers[k].addTo(map); else map.removeLayer(layers[k]);
+      if (k === "prep" && calc.route) drawLegs(); // the mid-leg labels depend on whether chart prep is on
     });
     map.getContainer().classList.toggle("zlow", map.getZoom() < 9); map.getContainer().classList.toggle("zvlow", map.getZoom() < 8);
 
@@ -403,16 +510,21 @@
       else state.mid.splice(i, 1);
       changed(true);
     }
-    // click on the map: snap to a library point within 12 px, else a coordinate point
-    function mapClick(e) {
-      if (placing) return placeAt(e.latlng);
-      if (!routePoints()) return toast("Airport positions are not loaded, so the route cannot be drawn yet");
-      const pt = map.latLngToContainerPoint(e.latlng);
+    // nearest library point (ATO, personal, airport, navaid) within 12 screen px of a position, or null
+    function libNear(latlng) {
+      const pt = map.latLngToContainerPoint(latlng);
       let best = null, bd = 12;
       libItems().forEach((c) => {
         const d = pt.distanceTo(map.latLngToContainerPoint([c.item.lat, c.item.lon]));
         if (d < bd) { bd = d; best = c; }
       });
+      return best;
+    }
+    // click on the map: snap to a library point within 12 px, else a coordinate point
+    function mapClick(e) {
+      if (placing) return placeAt(e.latlng);
+      if (!routePoints()) return toast("Airport positions are not loaded, so the route cannot be drawn yet");
+      const best = libNear(e.latlng);
       if (best) return addLib(best.item, best.kind);
       addPoint({ lat: e.latlng.lat, lon: e.latlng.lng });
     }
@@ -501,13 +613,19 @@
         const fixed = proc && proc.min != null && proc.nm != null ? { min: proc.min, nm: proc.nm } : null;
         const msa = effMsa(b);
         let alt = isNum(b.alt) ? b.alt : b.proc && isNum(b.pAlt) ? b.pAlt : b.proc === "dep" && b.procRole !== "trans" && depP && depP.alt ? depP.alt : defaultAlt(mc, msa, last);
+        const altSrc = isNum(b.alt) ? "Entered: altitude typed for this leg"
+          : b.proc && isNum(b.pAlt) ? "ATO plate altitude of the procedure"
+          : b.proc === "dep" && b.procRole !== "trans" && depP && depP.alt ? `Departure procedure ${depP.name}: altitude from the plate`
+          : last && arrP && arrP.alt ? `Arrival procedure ${arrP.name}: altitude from the plate`
+          : last ? "Automatic: destination elevation + 1000 ft, rounded up to 100 ft"
+          : `Automatic: lowest semicircular altitude for MC ${p3(mc)}, at or above ${Math.max(3500, msa || 0)} ft (3500 ft or MSA, whichever is higher)`;
         const isa = isaFor(b, a, alt), perf = perfAt(alt, isa), w = windFor(b, a, alt);
         const xm = last && depP && depP.extraMinDest && depP.extraMinDest[icaoOf(state.dest)];
         const dist = fixed ? fixed.nm : raw < 0.05 ? 0 : Math.max(1, Math.round(raw));
         const row = {
           id: b.id, pt: b, name: b.name, ident: b.ident && b.ident !== b.name ? b.ident : null, dist, rawDist: raw, mc, alt, altAuto: !isNum(b.alt), prevAlt, msa,
           isa, extraMin: xm || undefined, extraHow: xm ? depP.name + " into " + icaoOf(state.dest) : undefined, groundFt: ctx.groundFt[b.id],
-          tas: perf.tas, ff: perf.ff, perfHow: perf.how, wdir: w ? w.dir : mc, wspd: w ? w.spd : 0, windSrc: w ? w.src : "no wind entered (calm)", hasWind: !!w,
+          tas: perf.tas, ff: perf.ff, perfHow: perf.how, perfX: perf.explain, altSrc, wdir: w ? w.dir : mc, wspd: w ? w.spd : 0, windSrc: w ? w.src : "no wind entered (calm)", hasWind: !!w,
           fixed: fixed || undefined, pattern: patternOf(b, last, depP), proc: proc || null, lat: b.lat, lon: b.lon,
         };
         rows.push(row);
@@ -541,7 +659,17 @@
           how.dist = r.fixed ? `ATO procedure distance ${r.fixed.nm} NM` : `Great circle ${r1(r.rawDist)} NM, whole NM → ${r.dist} NM`;
           how.alt = `${r.altAuto ? "Automatic" : "Entered"} altitude ${r.alt} ft. ${r.perfHow}`;
           how.windSrc = r.windSrc;
-          if (!toTime) o.pto = null; else how.pto = `T/O ${toTime} + ${Nav.fmtEet(out.rows.slice(0, i + 1).reduce((s, x) => s + (x.eet || 0), 0))} total EET = ${o.pto}`;
+          { // explain traces beyond the ones Nav.computeOfp makes
+            const X = o.explain;
+            if (!r.fixed) X.mc = Nav.explainMc({ tc, variation: vr, mc: r.mc });
+            X.dist = Nav.explainDist({ raw: r.rawDist, dist: r.dist, fixedNm: r.fixed ? r.fixed.nm : undefined, procName: r.proc ? r.proc.name : undefined });
+            const em = effMsa(r.pt), hi = ctx.msaHigh[r.id];
+            if (isNum(em)) X.msa = Nav.explainMsa({ highFt: hi ? hi.ft : undefined, msa: em, lat: hi ? hi.lat : undefined, lon: hi ? hi.lon : undefined, entered: isNum(r.pt.msa) ? r.pt.msa : undefined });
+            X.alt = { title: "Altitude", unit: "ft", steps: [{ label: "Altitude source", expr: r.altSrc, value: r.alt }, { label: "Altitude", expr: r.alt + " ft", value: r.alt }], tables: [],
+              notes: r.fixed ? ["Fixed ATO leg: no cruise performance is used."] : [`At this altitude: ${r.tas} KTAS, ${r.ff} GPH (see True airspeed and Fuel flow).`] };
+            if (!r.fixed && r.perfX) { X.tas = r.perfX.tas; X.ff = r.perfX.ff; }
+          }
+          if (!toTime) { o.pto = null; delete o.explain.pto; } else how.pto = `T/O ${toTime} + ${Nav.fmtEet(out.rows.slice(0, i + 1).reduce((s, x) => s + (x.eet || 0), 0))} total EET = ${o.pto}`;
           o.rawDist = r.rawDist; o.altAuto = r.altAuto; o.windSrc = r.windSrc; o.hasWind = r.hasWind; o.pt = r.pt; o.tas = r.tas; o.ffRow = r.ff;
         });
         calc.rows = out.rows; calc.out = out;
@@ -551,6 +679,11 @@
         }
         calc.header = buildHeader(out, cruiseFf);
         calc.cruiseFf = cruiseFf;
+        { // header / totals explain entries
+          const tt = Nav.explainTotals(out), best = rows.filter((x) => !x.fixed).reduce((b, x) => (!b || x.dist > b.dist ? x : b), null), cr = calc.magWindRow;
+          calc.xHdr = { totEet: tt.totEet, totTrip: tt.totTrip, cruiseFf: Nav.explainCruiseFf({ ff: cruiseFf, override: isNum(state.cruiseFfOv) ? state.cruiseFfOv : undefined, alt: best ? best.alt : undefined, dist: best ? best.dist : undefined }) };
+          if (cr && calc.header.magWind) calc.xHdr.magWind = Nav.explainMagWind({ wdir: cr.wdir, wspd: cr.wspd, alt: cr.alt, str: calc.header.magWind });
+        }
         calc.sig = JSON.stringify([calc.header, out.rows.map((r) => [r.name, r.ident, r.alt, r.msa, r.mc, r.wca, r.gs, r.dist, r.eet, r.legFuel, r.plFuel, r.minFuel, r.pattern, !!r.fixed, r.error || 0]), out.totals]);
       }
       if (state.adoptSig && calc.sig) { state.finalSig = calc.sig; delete state.adoptSig; }
@@ -570,6 +703,7 @@
       const byAlt = {}; rows.forEach((r) => { if (!r.fixed) byAlt[r.alt] = (byAlt[r.alt] || 0) + r.dist; });
       const cruiseAlt = Object.keys(byAlt).sort((x, y) => byAlt[y] - byAlt[x])[0];
       const cr = cruiseAlt == null ? null : rows.filter((r) => !r.fixed && r.alt === +cruiseAlt && r.hasWind).sort((x, y) => y.dist - x.dist)[0];
+      calc.magWindRow = cr || null;
       const magWindStr = cr ? `${String(Math.round(cr.wdir / 10) * 10 % 360 || 360).padStart(3, "0")}/${String(Math.round(cr.wspd)).padStart(2, "0")}` : "";
       const onBlock = hhmm(state.offBlock) && isNum(state.blockMin) ? Nav.addHHMM(hhmm(state.offBlock), state.blockMin) : "";
       return {
@@ -602,7 +736,9 @@
     }
 
     /* ===================================================== render: panel ===================================================== */
-    const chip = (val, how, cls) => `<button type="button" class="chip${cls ? " " + cls : ""}" data-how="${esc(how || "")}"${how ? "" : " disabled"}>${val === "" || val == null ? "–" : esc(val)}</button>`;
+    // xk = "row:key" / "h:key" of an inspector entry: the chip opens the inspector panel; without one it keeps the small how popover
+    const chip = (val, how, cls, xk) => `<button type="button" class="chip${cls ? " " + cls : ""}"${xk ? ` data-xk="${esc(xk)}" aria-pressed="false"` : ` data-how="${esc(how || "")}"${how ? "" : " disabled"}`}>${val === "" || val == null ? "–" : esc(val)}</button>`;
+    const xkOf = (i, key) => (xHas(i, key) ? i + ":" + key : "");
     const fmtMin = (m) => (isNum(m) ? Nav.fmtEet(m) : "");
     const f1 = (n) => (isNum(n) ? n.toFixed(1) : "");
     function remText(p) {
@@ -618,7 +754,7 @@
       if (calc.message) { host.innerHTML = `<p class="note">${esc(calc.message)}</p>${ctx.unavailable.airports ? '<button type="button" class="sm" id="retryApt">Retry</button>' : ""}`; return; }
       const rows = calc.rows, o = calc.out, leg = state.windMode === "leg";
       let h = `<table class="legs${leg ? "" : " nowc"}"><thead><tr><th>Alt / MSA</th><th>WPT</th><th>MC / WCA</th><th>GS / Dist</th><th>EET / PTO</th><th>Leg / Pl / Min</th>${leg ? '<th class="wcol">Wind</th>' : ""}</tr></thead><tbody>`;
-      h += `<tr class="from"><td colspan="${leg ? 7 : 6}">From ${esc(calc.route[0].name)}${state.depProc ? " · " + esc((procOf(state.depProc) || {}).name || "") : ""} · cruise FF ${calc.cruiseFf} GPH · reserve ${state.night ? 45 : 30} min = ${f1(o.reserveGal)} USG</td></tr>`;
+      h += `<tr class="from"><td colspan="${leg ? 7 : 6}">From ${esc(calc.route[0].name)}${state.depProc ? " · " + esc((procOf(state.depProc) || {}).name || "") : ""} · cruise FF ${chip(calc.cruiseFf, "", "", xkOf("h", "cruiseFf"))} GPH · reserve ${state.night ? 45 : 30} min = ${f1(o.reserveGal)} USG${calc.header.magWind ? ` · cruise W/V ${chip(calc.header.magWind, "", "", xkOf("h", "magWind"))}` : ""}</td></tr>`;
       rows.forEach((r, i) => {
         const pt = r.pt, ap = ctx.msaAuto[r.id], msaAuto = !isNum(pt.msa) && isNum(ap);
         const fixed = !!r.fixed, last = r.id === "dest";
@@ -628,22 +764,24 @@
         const msaTag = msaAuto ? `<span class="tag auto">auto, verify on chart${hi ? ' <button type="button" class="x" data-f="hi" data-id="' + esc(r.id) + '" title="Show the highest point">⌖</button>' : ""}</span>` : "";
         const altBtn = hooks.altOptions ? `<button type="button" class="x" data-f="altpick" data-id="${esc(r.id)}" title="Altitude options">▾</button>` : "";
         const err = !!r.error;
-        h += `<tr data-row="${i}" class="${err ? "bad" : ""}"><td><div class="cell">${altIn}${altBtn}${msaIn}${msaTag}</div></td>`;
+        const xi = (key) => (xHas(i, key) ? `<button type="button" class="x xi" data-xk="${i}:${key}" aria-pressed="false" aria-label="How ${key === "alt" ? "the altitude" : "the MSA"} of leg ${i + 1} was calculated" title="How was this calculated?">ⓘ</button>` : "");
+        h += `<tr data-row="${i}" class="${err ? "bad" : ""}"><td><div class="cell"><span class="ir">${altIn}${altBtn}${xi("alt")}</span><span class="ir">${msaIn}${xi("msa")}</span>${msaTag}</div></td>`;
         h += `<td class="wp"><div class="wn"><span class="n">${i + 1}</span>${esc(r.name)}${!last && !pt.proc ? `<button type="button" class="x" data-f="del" data-id="${esc(r.id)}" title="Remove point">✕</button>` : ""}</div>`;
         if (r.ident) h += `<small class="fine">${esc(r.ident)}</small> `;
         if (r.proc) h += `<small class="fine">${esc(r.proc.name)}</small> `;
         h += `<button type="button" class="sm" data-f="rem" data-id="${esc(r.id)}">${esc(remText(pt))}</button></td>`;
-        h += `<td><div class="cell">${chip(fixed ? "Dep" : p3(r.mc), r.how.mc || "")}${fixed ? "" : chip(isNum(r.wca) ? (r.wca > 0 ? "+" : "") + r.wca : err ? "wind" : "", r.how.wca || r.how.gs, err ? "e" : "")}</div></td>`;
-        h += `<td><div class="cell">${chip(fixed ? "" : isNum(r.gs) ? r.gs : err ? "wind" : "", r.how.gs, err ? "e" : "")}${chip(r.dist, r.how.dist)}</div></td>`;
-        h += `<td><div class="cell">${chip(isNum(r.eet) ? fmtMin(r.eet) : "", r.how.eet)}${chip(r.pto || "", r.how.pto || (r.pto ? "" : "Enter the T/O time"))}</div></td>`;
-        h += `<td><div class="cell">${chip(f1(r.legFuel), r.how.legFuel)}${chip(f1(r.plFuel), r.how.plFuel)}${chip(f1(r.minFuel), r.how.minFuel)}</div></td>`;
+        h += `<td><div class="cell">${chip(fixed ? "Dep" : p3(r.mc), r.how.mc || "", "", xkOf(i, "mc"))}${fixed ? "" : chip(isNum(r.wca) ? (r.wca > 0 ? "+" : "") + r.wca : err ? "wind" : "", r.how.wca || r.how.gs, err ? "e" : "", xkOf(i, "wca"))}</div></td>`;
+        h += `<td><div class="cell">${chip(fixed ? "" : isNum(r.gs) ? r.gs : err ? "wind" : "", r.how.gs, err ? "e" : "", xkOf(i, "gs"))}${chip(r.dist, r.how.dist, "", xkOf(i, "dist"))}</div></td>`;
+        h += `<td><div class="cell">${chip(isNum(r.eet) ? fmtMin(r.eet) : "", r.how.eet, "", xkOf(i, "eet"))}${chip(r.pto || "", r.how.pto || (r.pto ? "" : "Enter the T/O time"), "", xkOf(i, "pto"))}</div></td>`;
+        h += `<td><div class="cell">${chip(f1(r.legFuel), r.how.legFuel, "", xkOf(i, "legFuel"))}${chip(f1(r.plFuel), r.how.plFuel, "", xkOf(i, "plFuel"))}${chip(f1(r.minFuel), r.how.minFuel, "", xkOf(i, "minFuel"))}</div></td>`;
         if (leg) h += `<td class="wcol"><input class="wnd" data-f="wind" data-id="${esc(r.id)}" value="${pt.wind && pt.wind.dir !== "" && pt.wind.dir != null ? esc(String(Math.round(pt.wind.dir)).padStart(3, "0") + "/" + pt.wind.spd) : ""}" placeholder="270/10" aria-label="MAG wind leg ${i + 1}"></td>`;
         h += `</tr>`;
       });
       const t = o.totals, lastRow = rows[rows.length - 1];
-      h += `<tr class="tot"><td colspan="3">Totals</td><td>${chip(fmtMin(t.eet), "Sum of the leg EETs")}</td><td>${chip(f1(t.trip) + " USG", "Sum of the leg fuels")}</td><td colspan="${leg ? 2 : 1}">${lastRow && isNum(lastRow.plFuel) ? "Pl " + f1(lastRow.plFuel) : ""}</td></tr>`;
+      h += `<tr class="tot"><td colspan="3">Totals</td><td>${chip(fmtMin(t.eet), "Sum of the leg EETs", "", xkOf("h", "totEet"))}</td><td>${chip(f1(t.trip) + " USG", "Sum of the leg fuels", "", xkOf("h", "totTrip"))}</td><td colspan="${leg ? 2 : 1}">${lastRow && isNum(lastRow.plFuel) ? "Pl " + f1(lastRow.plFuel) : ""}</td></tr>`;
       h += "</tbody></table>";
       host.innerHTML = h;
+      xMark();
       if (calc.cruiseFf) {
         const notes = [...new Set(rows.filter((r) => !r.fixed).map((r) => r.alt))].sort((a, b) => a - b).map((a) => { const r = rows.find((x) => !x.fixed && x.alt === a); return `${a} ft (ISA${r.isa >= 0 ? "+" : ""}${r.isa}): ${r.tas} KTAS ${r.ff} GPH`; }).join(" · ");
         host.insertAdjacentHTML("beforeend", `<p class="fine">Cruise ${state.pwr}%: ${esc(notes)}</p>`);
@@ -776,7 +914,7 @@
     const curKey = () => [state.date, icaoOf(state.dep) || state.dep, icaoOf(state.dest) || state.dest].join("|");
 
     function render() {
-      syncChrome(); renderLegs(); renderChecks(); renderSummary(); renderFinal(); renderRouteNote(); renderWindNote(); drawRoute();
+      syncChrome(); renderLegs(); renderChecks(); renderSummary(); renderFinal(); renderRouteNote(); renderWindNote(); drawRoute(); xRefresh();
     }
 
     /* ===================================================== map: route drawing ===================================================== */
@@ -787,16 +925,45 @@
       if (isNum(r.eet)) bits.push(fmtMin(r.eet)); else if (r.error) bits.push("wind!");
       return bits.join(" · ");
     }
+    // does route point j get a black chart-prep checkpoint circle? Not an airport whose DEP/ARR procedure starts/ends the chart at its gate.
+    function hasCirc(route, j) {
+      if (j === 0 && route[1] && route[1].proc === "dep") return false;
+      if (j === route.length - 1 && route[j - 1] && route[j - 1].proc === "arr") return false;
+      return true;
+    }
+    const CIRC_R = 17; // checkpoint circle radius (screen px): prep circles, line trimming, hit area
     function drawLegs() {
       layers.legs.clearLayers();
       const route = calc.route; if (!route) return;
+      const prepOn = map.hasLayer(layers.prep);
+      map.getContainer().classList.toggle("prepOn", prepOn);
       for (let i = 1; i < route.length; i++) {
         const a = route[i - 1], b = route[i], r = calc.rows[i - 1];
         const bad = r && r.error;
-        L.polyline([ll(a), ll(b)], { color: bad ? "#d62d20" : "#c2188a", weight: 4, opacity: 0.9, dashArray: r && r.fixed ? "8 6" : null, interactive: false }).addTo(layers.legs);
+        // chart prep: the line stops at the edge of the black checkpoint circle (screen px) at each end that has one
+        let la = ll(a), lb = ll(b), hm = null;
+        if (prepOn) {
+          const pa = map.latLngToLayerPoint(la), pb = map.latLngToLayerPoint(lb), sl = pa.distanceTo(pb);
+          const ta = hasCirc(route, i - 1) ? CIRC_R : 0, tb = hasCirc(route, i) ? CIRC_R : 0;
+          if (sl < 2 * CIRC_R + 2 && (ta || tb)) hm = false; // too short to show a line between the circles
+          else if (sl > 0 && (ta || tb)) {
+            const ux = (pb.x - pa.x) / sl, uy = (pb.y - pa.y) / sl;
+            const qa = L.point(pa.x + ux * ta, pa.y + uy * ta), qb = L.point(pb.x - ux * tb, pb.y - uy * tb);
+            la = map.layerPointToLatLng(qa); lb = map.layerPointToLatLng(qb);
+            hm = map.layerPointToLatLng(L.point((qa.x + qb.x) / 2, (qa.y + qb.y) / 2));
+          }
+        }
+        const drawLine = hm !== false;
+        // chart-prep look: black line with a thin white halo (readable on the TAC tiles); red when the leg has an error; fixed gate legs thin and dashed
+        const fx = !!(r && r.fixed);
+        if (drawLine) L.polyline([la, lb], { color: "#fff", weight: fx ? 3.5 : 5.5, opacity: 0.75, interactive: false }).addTo(layers.legs);
+        if (drawLine) L.polyline([la, lb], { color: bad ? "#d62d20" : "#111", weight: fx ? 1.5 : 2.5, opacity: 1, dashArray: fx ? "5 5" : null, interactive: false }).addTo(layers.legs);
         const m = Nav.mid(a, b);
-        if (r) L.marker([m.lat, m.lon], { icon: L.divIcon({ className: "legLbl" + (bad ? " e" : ""), html: esc(legLabel(r)), iconSize: null }), interactive: false, keyboard: false }).addTo(layers.legs);
-        const h = L.marker([m.lat, m.lon], { draggable: true, icon: L.divIcon({ className: "", html: '<div class="midh"></div>', iconSize: [0, 0] }), title: "Drag to insert a point" });
+        // With chart prep on, a leg that has an arrow does not need the boxed label; keep it for fixed gate legs, errors and while dragging
+        const hasArrow = prepOn && !dragging && r && !r.fixed && !bad && r.rawDist >= 0.2;
+        if (r && !hasArrow) L.marker([m.lat, m.lon], { icon: L.divIcon({ className: "legLbl" + (bad ? " e" : ""), html: esc(legLabel(r)), iconSize: null }), interactive: false, keyboard: false }).addTo(layers.legs);
+        if (!drawLine) continue;
+        const h = L.marker(hm ? hm : [m.lat, m.lon], { draggable: true, icon: L.divIcon({ className: "", html: '<div class="midh"></div>', iconSize: [0, 0] }), title: "Drag to insert a point" });
         const at = i - 1;
         h.on("dragend", () => { const p = h.getLatLng(); addPoint({ lat: p.lat, lon: p.lng }, at); });
         h.on("click", (e) => L.DomEvent.stopPropagation(e));
@@ -808,17 +975,30 @@
       const route = calc.route; if (!route) return;
       route.forEach((p, i) => {
         const isApt = p.type === "AIRPORT", mid = i > 0 && i < route.length - 1, movable = mid && !p.proc;
-        const html = `<div class="vtx${isApt ? " apt" : ""}${p.proc ? " proc" : ""}">${i === 0 ? "D" : i === route.length - 1 ? "A" : i}</div>`;
-        const m = L.marker(ll(p), { draggable: movable, icon: L.divIcon({ className: "", html, iconSize: [0, 0] }), zIndexOffset: 500, title: p.name });
-        m.bindTooltip(esc(p.name), { direction: "top", offset: [0, -12] });
+        // .vtxm = marker root; with chart prep on (.prepOn on the map) the badge is hidden until hover/drag/selected, the .vhit disc stays clickable
+        const html = `<div class="vhit"></div><div class="vtx${isApt ? " apt" : ""}${p.proc ? " proc" : ""}">${i === 0 ? "D" : i === route.length - 1 ? "A" : i}</div>`;
+        const m = L.marker(ll(p), { draggable: movable, icon: L.divIcon({ className: "vtxm" + (hasCirc(route, i) ? " circ" : "") + (movable ? " mv" : ""), html, iconSize: [0, 0] }), zIndexOffset: 500, title: p.name });
+        m.bindTooltip(esc(p.name), { direction: "top", offset: [0, -12], pane: "hoverTip" });
         m.on("click", (e) => { L.DomEvent.stopPropagation(e); if (mid) openPointPopup(m, p); else if (i > 0) zoomLeg(i - 1); });
         m.on("contextmenu", (e) => { L.DomEvent.stop(e); if (mid) openPointPopup(m, p); });
         if (movable) {
-          m.on("dragstart", () => { dragging = true; });
+          let from = null;
+          m.on("dragstart", () => { dragging = true; from = { lat: p.lat, lon: p.lon }; });
           m.on("drag", () => { const q = m.getLatLng(); p.lat = q.lat; p.lon = q.lng; compute(true); });
           m.on("dragend", () => {
             dragging = false;
-            if (p.lib) { p.lib = null; p.wid = null; p.name = "WP" + ++state.seq; p.ident = null; p.type = "USER WAYPOINT"; }
+            const sn = libNear(m.getLatLng());
+            if (sn) { // dropped on a library point: take its identity, as click-to-add does
+              const it = sn.item;
+              p.lat = it.lat; p.lon = it.lon; p.name = it.name; p.ident = it.ident || null;
+              if (sn.kind === "apt") { p.type = "AIRPORT"; p.lib = "apt"; p.wid = null; } else { p.type = "USER WAYPOINT"; p.lib = sn.kind; p.wid = it.id; }
+            } else if (p.lib) { p.lib = null; p.wid = null; p.name = "WP" + ++state.seq; p.ident = null; p.type = "USER WAYPOINT"; }
+            // a typed MSA belongs to the old leg geometry: drop it for both legs touching the moved point (automatic MSA again)
+            if (from && Nav.dist(from, p) >= 0.1) {
+              p.msa = null;
+              const k = state.mid.indexOf(p), nx = k >= 0 ? state.mid[k + 1] || (state.destPt || null) : null;
+              if (nx) nx.msa = null;
+            }
             changed(true);
           });
         }
@@ -833,7 +1013,10 @@
       btn("Rename", () => renamePoint(p));
       if (p.lib !== "personal" && p.type !== "AIRPORT") btn("Save as personal waypoint", () => savePersonal(p));
       btn("Remove from route", () => removePoint(p.id));
-      L.popup({ closeButton: true, offset: [0, -10] }).setLatLng(marker.getLatLng()).setContent(el).openOn(map);
+      const el0 = marker.getElement(); if (el0) el0.classList.add("cur"); // keeps the badge visible while the menu is open (chart prep hides it otherwise)
+      const pop = L.popup({ closeButton: true, offset: [0, -10] }).setLatLng(marker.getLatLng()).setContent(el);
+      pop.on("remove", () => { const e0 = marker.getElement(); if (e0) e0.classList.remove("cur"); });
+      pop.openOn(map);
     }
     async function renamePoint(p) {
       const r = await dialog(`<h3>Rename point</h3><label>Name<input name="n" maxlength="40" value="${esc(p.name)}"></label><div class="btns"><button type="button" data-v="no">Cancel</button><button type="button" class="pri" data-v="ok">Rename</button></div>`);
@@ -931,6 +1114,8 @@
       changed(false);
     });
     byId("legs").addEventListener("click", async (e) => {
+      const xb = e.target.closest("[data-xk]");
+      if (xb) { howEl.hidden = true; return xOpen(xb.dataset.xk, false); }
       const b = e.target.closest("[data-how]");
       if (b) return showHow(b.dataset.how, b);
       if (e.target.id === "retryApt") return location.reload();
@@ -1123,22 +1308,44 @@
       } catch (e) { toast("Could not create the file: " + String((e && e.message) || e)); }
     }
     byId("outActs").addEventListener("click", (e) => { const b = e.target.closest("[data-out]"); if (b) out(b.dataset.out); });
+    // One transparent, focusable button per calculated value on the page canvas. Boxes come from OfpPrint.fields (the same
+    // cell()/hbox() geometry the PDF is drawn with); display points -> PDF user space -> canvas via the pdf.js viewport.
+    function hotspotPage(cv, vp, list) {
+      const wrap = document.createElement("div"); wrap.className = "pg"; wrap.appendChild(cv);
+      list.forEach((f) => {
+        const u0 = OP.userPoint(f.box.x0, f.box.y0), u1 = OP.userPoint(f.box.x1, f.box.y1);
+        const a = vp.convertToViewportPoint(u0.x, u0.y), c = vp.convertToViewportPoint(u1.x, u1.y);
+        const x0 = Math.min(a[0], c[0]), x1 = Math.max(a[0], c[0]), y0 = Math.min(a[1], c[1]), y1 = Math.max(a[1], c[1]);
+        const fld = xFields(f.row).find((q) => q.key === f.key); if (!fld) return;
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "hs"; b.dataset.xk = (f.row == null ? "h" : f.row) + ":" + f.key; b.setAttribute("aria-pressed", "false");
+        b.setAttribute("aria-label", `${f.row == null ? "" : "Leg " + (f.row + 1) + " "}${fld.label}: ${fld.txt} – show how it was calculated`);
+        b.style.left = (x0 / vp.width) * 100 + "%"; b.style.top = (y0 / vp.height) * 100 + "%";
+        b.style.width = ((x1 - x0) / vp.width) * 100 + "%"; b.style.height = ((y1 - y0) / vp.height) * 100 + "%";
+        wrap.appendChild(b);
+      });
+      return wrap;
+    }
     async function previewPdf(bytes) {
       const pdfjs = window.pdfjsLib; pdfjs.GlobalWorkerOptions.workerSrc = "vendor/pdf.worker.min.js";
       const d = document.createElement("dialog"); d.className = "pdf";
       d.innerHTML = '<div class="btns" style="justify-content:space-between;margin:0 0 6px"><b>OFP preview</b><span><button type="button" data-o="print">Open to print</button> <button type="button" data-o="dl">Download PDF</button> <button type="button" class="pri" data-o="x">Close</button></span></div><div id="pdfpages"><p class="note">Rendering…</p></div>';
       d.addEventListener("click", (e) => { const b = e.target.closest("[data-o]"); if (!b) return; if (b.dataset.o === "x") d.close(); else out(b.dataset.o === "dl" ? "download" : "print"); });
-      d.addEventListener("close", () => d.remove());
+      d.addEventListener("close", () => { xClose(); xEl.classList.remove("pv"); document.body.appendChild(xEl); d.remove(); });
       document.body.appendChild(d); d.showModal();
       try {
-        const doc = await pdfjs.getDocument({ data: bytes.slice() }).promise, host = d.querySelector("#pdfpages"), dpr = window.devicePixelRatio || 1, cvs = [];
+        const doc = await pdfjs.getDocument({ data: bytes.slice() }).promise, host = d.querySelector("#pdfpages"), dpr = window.devicePixelRatio || 1, pages = [], fieldList = OP.fields({ rows: calc.rows, totals: calc.out.totals }, calc.header);
         for (let n = 1; n <= doc.numPages; n++) {
           const pg = await doc.getPage(n), base = pg.getViewport({ scale: 1 }), w = Math.min(860, window.innerWidth - 60);
           const vp = pg.getViewport({ scale: (w / base.width) * dpr }), cv = document.createElement("canvas");
           cv.width = vp.width; cv.height = vp.height;
-          await pg.render({ canvasContext: cv.getContext("2d"), viewport: vp }).promise; cvs.push(cv);
+          await pg.render({ canvasContext: cv.getContext("2d"), viewport: vp }).promise;
+          pages.push(n === 1 ? hotspotPage(cv, vp, fieldList) : cv);
         }
-        host.replaceChildren(...cvs);
+        host.replaceChildren(...pages);
+        d.addEventListener("click", (e) => { const h = e.target.closest(".hs"); if (h) xOpen(h.dataset.xk, false); });
+        d.addEventListener("cancel", (e) => { if (xSel) e.preventDefault(); });
+        d.appendChild(xEl); // the modal dialog is in the top layer: the panel has to live inside it
       } catch (e) { d.querySelector("#pdfpages").innerHTML = `<p class="err">Could not render the preview: ${esc(String((e && e.message) || e))}. Use Download PDF.</p>`; }
     }
 
@@ -1582,7 +1789,8 @@
         const st = AS_STYLE[a.cls]; if (!st) return;
         const txt = `${esc(a.name)} · ${AS_LABEL[a.cls] || "Class " + a.cls}<br>${fmtAlt(a.lowerFt, a.lowerRef)} to ${fmtAlt(a.upperFt, "MSL")} ft${a.hours ? "<br>" + esc(a.hours) : ""}<br><i>Verify on chart</i>`;
         const p = L.polygon(a.rings, Object.assign({ fillOpacity: 0.04, fillColor: st.color, opacity: 0.85 }, st));
-        p.bindTooltip(txt, { sticky: true });
+        p.bindTooltip(txt, { sticky: true, pane: "hoverTip", className: "asTip" });
+        p.on("tooltipopen", () => { if (overOwn || overLbl) p.closeTooltip(); });
         p.on("contextmenu", (e) => { L.DomEvent.stop(e); L.popup().setLatLng(e.latlng).setContent(txt).openOn(map); });
         p.addTo(layers.airspace);
       });
@@ -1603,8 +1811,8 @@
         g.gaps.forEach((gp) => L.polyline([ll(Nav.along(a, b, Math.min(1, gp.fromNm / len))), ll(Nav.along(a, b, Math.min(1, Math.max(gp.toNm, gp.fromNm + 0.5) / len)))], { color: "#d62d20", weight: 8, opacity: 0.7, interactive: false }).addTo(layers.glide));
         g.fields.forEach((f) => {
           if (seen.has(f.ident)) return; seen.add(f.ident);
-          L.circleMarker([f.lat, f.lon], { radius: 11, color: "#e07a10", weight: 2.5, fill: false, bubblingMouseEvents: false })
-            .bindTooltip(`${esc(f.ident)}${f.name ? " " + esc(f.name) : ""}${isNum(f.elev) ? " · " + Math.round(f.elev) + " ft" : ""}<br>leg ${i + 1}: ${f.offNm} NM off track · verify on chart`).addTo(layers.emergency);
+          L.circleMarker([f.lat, f.lon], { radius: 11, color: "#d62d20", weight: 2.5, fill: false, bubblingMouseEvents: false })
+            .bindTooltip(`${esc(f.ident)}${f.name ? " " + esc(f.name) : ""}${isNum(f.elev) ? " · " + Math.round(f.elev) + " ft" : ""}<br>leg ${i + 1}: ${f.offNm} NM off track · verify on chart`, { pane: "hoverTip" }).addTo(layers.emergency);
         });
       });
     }
@@ -1619,9 +1827,17 @@
       const prof = S ? S.legProfile(rows.map((r) => ({ dist: r.rawDist, alt: r.alt, prevAlt: r.prevAlt }))) : [];
       const add = (m) => m.addTo(layers.prep);
       const mk = (pt, icon) => add(L.marker(map.layerPointToLatLng(pt), { icon, interactive: false, keyboard: false }));
+      // checkpoint circles (constant screen size). Airports are circled too, unless a DEP/ARR procedure starts/ends the chart at its gate.
+      route.forEach((p, j) => {
+        if (!hasCirc(route, j)) return;
+        L.circleMarker(ll(p), { radius: CIRC_R, color: "#fff", weight: 4.5, opacity: 0.75, fill: false, interactive: false }).addTo(layers.prep);
+        L.circleMarker(ll(p), { radius: CIRC_R, color: "#111", weight: 2, fill: false, interactive: false }).addTo(layers.prep);
+      });
+      let arrN = 0; // leg arrow numbers skip the fixed gate legs: the first arrow after a DEP gate is 1
       rows.forEach((r, i) => {
         const a = route[i], b = route[i + 1], len = r.rawDist;
-        if (i < rows.length - 1) L.circle(ll(b), { radius: 1852, color: "#c2188a", weight: 2, fill: false, interactive: false }).addTo(layers.prep);
+        if (r.fixed) return;
+        arrN++;
         if (!(len >= 0.2)) return;
         const pa = map.latLngToLayerPoint(ll(a)), pb = map.latLngToLayerPoint(ll(b));
         const sl = pa.distanceTo(pb);
@@ -1631,7 +1847,7 @@
           const tickAt = (p, side, label) => {
             const s = side * TK, W = 2 * TK + 8, c = W / 2;
             const x2 = (c + nx * s).toFixed(1), y2 = (c + ny * s).toFixed(1);
-            mk(p, prepIcon("pTick", W, W, `<svg width="${W}" height="${W}" viewBox="0 0 ${W} ${W}"><line x1="${c}" y1="${c}" x2="${x2}" y2="${y2}" stroke="#fff" stroke-width="4.5"/><line x1="${c}" y1="${c}" x2="${x2}" y2="${y2}" stroke="#111" stroke-width="2"/></svg>`));
+            mk(p, prepIcon("pTick", W, W, `<svg width="${W}" height="${W}" viewBox="0 0 ${W} ${W}"><line x1="${c}" y1="${c}" x2="${x2}" y2="${y2}" stroke="#fff" stroke-width="4" stroke-opacity=".75"/><line x1="${c}" y1="${c}" x2="${x2}" y2="${y2}" stroke="#111" stroke-width="1.6"/></svg>`));
             if (label) mk(p, prepIcon("pTxt", 30, 14, `<span>${label}</span>`, nx * side * (TK + 11), ny * side * (TK + 9)));
           };
           if (len >= 3) {
@@ -1643,34 +1859,51 @@
             if (step && step > 0) for (let k = 1, d = step; d < len - step * 0.3 && k < 200; k++, d = step * (k)) tickAt(at(d), 1, k % 2 === 0 ? Nav.fmtEet(2 * k) : "");
           }
           // leg arrow with 1 | MC | EET | MSA/100
-          const segs = [String(i + 1), p3(r.mc), isNum(r.eet) ? Nav.fmtEet(r.eet) : "?", isNum(r.msa) ? String(Math.round(r.msa / 100)).padStart(2, "0") : "?"];
-          const ws = segs.map((s) => s.length * 6.8 + 12), tw = ws.reduce((x, y) => x + y, 0);
-          let A = Math.min(sl * 0.45, tw + 40), compact = A < tw + 10;
-          if (compact) A = tw + 18;
-          const W = Math.ceil(A + 20), H = 40, c = [W / 2, H / 2], th = Math.atan2(uy, ux) * 180 / Math.PI, flip = Math.abs(th) > 90;
-          let x = -tw / 2, txt = "", dv = "";
-          segs.forEach((s, k) => { txt += `<text x="${(x + ws[k] / 2).toFixed(1)}" y="4" text-anchor="middle">${s}</text>`; x += ws[k]; if (k < segs.length - 1) dv += `<line class="dv" x1="${x.toFixed(1)}" y1="-7" x2="${x.toFixed(1)}" y2="7"/>`; });
-          const h = A / 2, e = compact ? tw / 2 + 9 : h;
-          const sh = (x1, x2) => x2 - x1 > 0.5 ? `<line x1="${x1}" y1="0" x2="${x2}" y2="0"/>` : "";
-          const lines = (compact ? "" : sh(-h, -tw / 2) + `<line x1="${-h}" y1="-5" x2="${-h}" y2="5"/>`) + sh(compact ? tw / 2 : tw / 2, e - 1) + `<polygon points="${e},0 ${e - 9},-4.5 ${e - 9},4.5" />`;
-          const svg = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><g transform="translate(${c[0]},${c[1]}) rotate(${th.toFixed(1)})">`
-            + `<g class="aw" stroke="#fff" stroke-width="4.5" fill="#fff" stroke-linejoin="round">${lines}</g><g class="ak" stroke="#111" stroke-width="2" fill="#111">${lines}</g>`
-            + `<g${flip ? ' transform="rotate(180)"' : ""}>${dv}<g class="at">${txt}</g></g></g></svg>`;
-          const cen = L.point(pa.x + (pb.x - pa.x) * 0.3 + nx * ARR_OFF, pa.y + (pb.y - pa.y) * 0.3 + ny * ARR_OFF); // before the middle: drawLegs' label sits there
-          mk(cen, prepIcon("pArrow", W, H, svg));
+          const segs = [String(arrN), p3(r.mc), isNum(r.eet) ? Nav.fmtEet(r.eet) : "?", isNum(r.msa) ? String(Math.round(r.msa / 100)).padStart(2, "0") : "?"];
+          // Sized in chart units (NM), like a mark drawn on the paper chart: it grows and shrinks with the zoom.
+          // Fields are stacked ALONG the shaft (leg number next to the head, MSA at the tail), each rotated +90 deg so that in a track-up view
+          // the text reads upright. They start beside the shaft on the side away from the route (+y, where the half barb points).
+          const mid = L.point((pa.x + pb.x) / 2, (pa.y + pb.y) / 2), mll = map.layerPointToLatLng(mid);
+          const ppn = map.latLngToLayerPoint(ll(Nav.offset({ lat: mll.lat, lon: mll.lng }, 90, 1))).distanceTo(mid); // px per NM here
+          const K = 2, f = 0.45 * K * ppn; // K: arrow scale vs the original 0.45 NM font (readable next to the chart's own labels)
+          if (f >= 6) {
+            const SLOT = 0.6 * K * ppn, GAP = 0.15 * K * ppn, h = 2 * SLOT + 0.2 * K * ppn, lw = Math.min(4, Math.max(1.5, 0.055 * K * ppn)), hw = lw + Math.min(6, Math.max(2.2, 0.075 * K * ppn));
+            const maxW = Math.max(...segs.map((t) => t.length)) * f * 0.62, TL = GAP + maxW; // divider length: from the shaft out past the longest field
+            const S0 = 0.3 * K * ppn + SLOT / 2, n = (v) => v.toFixed(1);
+            let txt = "", dv = "";
+            segs.forEach((t, k) => {
+              const xk = h - S0 - SLOT * k;
+              txt += `<text transform="translate(${n(xk)},${n(GAP)}) rotate(90)" dominant-baseline="central">${t}</text>`;
+              if (k < segs.length - 1) dv += `<line x1="${n(xk - SLOT / 2)}" y1="0" x2="${n(xk - SLOT / 2)}" y2="${n(TL)}"/>`;
+            });
+            const lines = `<line x1="${n(-h)}" y1="0" x2="${n(h)}" y2="0"/><line x1="${n(-h)}" y1="0" x2="${n(-h)}" y2="${n(TL)}"/><line x1="${n(h)}" y1="0" x2="${n(h - 0.3 * K * ppn)}" y2="${n(0.2 * K * ppn)}"/>` + dv; // half arrowhead: one barb, away from the route
+            const R = Math.ceil(Math.hypot(h + hw, TL + hw) + 4), W = 2 * R, H = 2 * R, th = Math.atan2(uy, ux) * 180 / Math.PI, off = 1.0 * K * ppn;
+            const svg = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><g transform="translate(${R},${R}) rotate(${th.toFixed(1)})">`
+              + `<g class="aw" stroke="#fff" stroke-opacity=".75" stroke-width="${n(hw)}" fill="none" stroke-linecap="round">${lines}</g><g class="ak" stroke="#111" stroke-width="${n(lw)}" fill="none" stroke-linecap="round">${lines}</g>`
+              + `<g class="at" style="font-size:${n(f)}px;stroke-width:${n(Math.max(2, f * 0.25))}px">${txt}</g></g></svg>`;
+            const cen = L.point(pa.x + (pb.x - pa.x) * 0.3 + nx * off, pa.y + (pb.y - pa.y) * 0.3 + ny * off); // before the middle: drawLegs' label sits there
+            mk(cen, prepIcon("pArrow", W, H, svg));
+          }
         }
         // highest elevation
         const hi = ctx.msaHigh[r.id];
-        if (hi) L.marker([hi.lat, hi.lon], { icon: L.divIcon({ className: "", html: `<div class="hiMk">▲ ${Math.round(hi.ft)}</div>`, iconSize: [0, 0] }) }).bindTooltip("Highest point near leg " + (i + 1) + " (verify on chart)").addTo(layers.prep);
+        if (hi) L.marker([hi.lat, hi.lon], { icon: L.divIcon({ className: "", html: `<div class="hiMk"><span>${Math.round(hi.ft)}</span></div>`, iconSize: [0, 0] }) }).bindTooltip("Highest point near leg " + (i + 1) + " (verify on chart)", { pane: "hoverTip" }).addTo(layers.prep);
         // TOC / TOD
         (prof[i] || []).forEach((sg) => {
-          const pm = (nm, t) => L.marker(ll(Nav.along(a, b, Math.min(1, nm / len))), { icon: L.divIcon({ className: "", html: `<div class="prepMk">${t}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(layers.prep);
+          const pm = (nm, t) => { // short bar across the route line + plain label to the left of the course
+            const P = ll(Nav.along(a, b, Math.min(1, nm / len))); if (sl <= 1) return;
+            const ux = (pb.x - pa.x) / sl, uy = (pb.y - pa.y) / sl, nx = -uy, ny = ux, W = 40, c = W / 2, q = 8;
+            const bar = (x1, y1, x2, y2) => `x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}"`;
+            const px = map.latLngToLayerPoint(P);
+            add(L.marker(map.layerPointToLatLng(px), { icon: L.divIcon({ className: "pTick", iconSize: [W, W], iconAnchor: [c, c], html: `<svg width="${W}" height="${W}"><line ${bar(c - nx * q, c - ny * q, c + nx * q, c + ny * q)} stroke="#fff" stroke-opacity=".75" stroke-width="4.5"/><line ${bar(c - nx * q, c - ny * q, c + nx * q, c + ny * q)} stroke="#111" stroke-width="2.2"/></svg>` }), interactive: false, keyboard: false }));
+            mk(px, prepIcon("pTxt", 34, 14, `<span>${t}</span>`, -nx * 24, -ny * 24));
+          };
           if (sg.altTo > sg.altFrom + 1 && sg.distTo > 0.5) pm(sg.distTo, "TOC");
           if (sg.altTo < sg.altFrom - 1) pm(sg.distFrom, "TOD");
         });
       });
     }
-    map.on("zoomend", () => { if (calc.route) drawPrep(); });
+    map.on("zoomend", () => { if (calc.route) { drawPrep(); if (!dragging) drawLegs(); } });
 
     // ---- altitude recommender (the ▾ button in the Alt cell)
     hooks.altOptions = async (id) => {
@@ -1782,7 +2015,7 @@
         const txt = `<b>${esc(S.hazardLabel(it))}</b>${it.name ? "<br>" + esc(it.name) : ""}${it.raw ? "<br>" + esc(String(it.raw).replace(/\s+/g, " ").slice(0, 200)) : ""}<br><i>Planning aid: verify in your briefing</i>`;
         const shapes = polys.map((r) => L.polygon(r, st)).concat((it.circles || []).map((c) => L.circle([c.lat, c.lon], Object.assign({ radius: c.radiusNm * 1852 }, st))));
         shapes.forEach((sh) => {
-          sh.bindTooltip(txt, { sticky: true });
+          sh.bindTooltip(txt, { sticky: true, pane: "hoverTip" });
           sh.on("contextmenu", (e) => { L.DomEvent.stop(e); L.popup().setLatLng(e.latlng).setContent(txt).openOn(map); });
           sh.addTo(layers.wx);
         });
@@ -1792,7 +2025,7 @@
         const tb = has(p.tbInt1, p.tbInt2), ic = has(p.icgInt1, p.icgInt2); if (!tb && !ic) return;
         const sev = /SEV|EXTRM/i.test([p.tbInt1, p.tbInt2].join(" ")) ? "#b71c1c" : tb ? (/MOD/i.test([p.tbInt1, p.tbInt2].join(" ")) ? "#ef6c00" : "#f9a825") : "#1976d2";
         L.circleMarker([p.lat, p.lon], { radius: 5, color: "#222", weight: 1, fillColor: sev, fillOpacity: 0.95, pane: "wxPane" })
-          .bindTooltip(`PIREP: ${esc(String(p.rawOb || "").slice(0, 200))}`, { sticky: true }).addTo(layers.wx);
+          .bindTooltip(`PIREP: ${esc(String(p.rawOb || "").slice(0, 200))}`, { sticky: true, pane: "hoverTip" }).addTo(layers.wx);
       });
     }
 

@@ -406,11 +406,11 @@ function cruiseCol(pa, col, pwr) {
   if (pwr >= r[0][0]) return { pwr: r[0][0], tas: r[0][1], ff: r[0][2], capped: pwr > r[0][0] };
   const last = r[r.length - 1];
   if (pwr <= last[0]) return { pwr: last[0], tas: last[1], ff: last[2], capped: false };
-  const xs = r.map((x) => x[0]).reverse();
+  const xs = r.map((x) => x[0]).reverse(), ts = r.map((x) => x[1]).reverse(), fs = r.map((x) => x[2]).reverse();
+  const tt = lerp1T(xs, ts, pwr), ft = lerp1T(xs, fs, pwr);
   return {
-    pwr, capped: false,
-    tas: lerp1(xs, r.map((x) => x[1]).reverse(), pwr),
-    ff: lerp1(xs, r.map((x) => x[2]).reverse(), pwr)
+    pwr, capped: false, tas: tt.value, ff: ft.value,
+    br: { p0: xs[tt.i0], p1: xs[tt.i1], f: tt.f, tas: [ts[tt.i0], ts[tt.i1]], ff: [fs[ft.i0], fs[ft.i1]] }
   };
 }
 
@@ -429,7 +429,7 @@ function cruise(i) {
     const w = (k === bi && pa < b + 2000 || k === bi + 1 && pa > b - 2000);
     if (w && cols.some((c, j) => c.capped && (j === ci && isaDev < CRUISE_ISA[ci + 1] || j === ci + 1 && isaDev > CRUISE_ISA[ci]))) capped = true;
     const at = (k) => lerp1(CRUISE_ISA, cols.map((c) => c[k]), isaDev);
-    return { pwr: at('pwr'), tas: at('tas'), ff: at('ff') };
+    return { pwr: at('pwr'), tas: at('tas'), ff: at('ff'), cols };
   });
   const at = (k) => lerp1(CRUISE_PA, blocks.map((b) => b[k]), pa);
   const o = {
@@ -440,7 +440,53 @@ function cruise(i) {
   if (capped) o.capped = true;
   o.how = `POH cruise 2600 lb, PA ${Math.round(pa)} ft, ISA${isaDev >= 0 ? '+' : ''}${Math.round(isaDev)}: ` +
     (capped ? `target ${pwr}% not reachable, ${o.pwr}% max` : `${o.pwr}%`) + ` - ${o.tas} KTAS, ${o.ff} GPH`;
+  o.explain = cruiseExplain({ pa, isaDev, pwr, blocks, o, capped });
   return o;
+}
+
+// Trace of the cruise lookup: per altitude block and ISA column the power interpolation, then ISA, then pressure altitude.
+function cruiseExplain({ pa, isaDev, pwr, blocks, o, capped }) {
+  const isaLbl = (d) => 'ISA' + (d >= 0 ? '+' : '\u2212') + Math.abs(d);
+  const paT0 = lerp1T(CRUISE_PA, blocks.map((b) => b.tas), pa);
+  const isaT = lerp1T(CRUISE_ISA, blocks[0].cols.map((c) => c.tas), isaDev);
+  const used = [paT0.i0, paT0.i1].filter((v, i, a) => a.indexOf(v) === i);
+  const icols = [isaT.i0, isaT.i1].filter((v, i, a) => a.indexOf(v) === i);
+  const build = (k, title, unit, fin, finLbl) => {
+    const paT = lerp1T(CRUISE_PA, blocks.map((b) => b[k]), pa);
+    const steps = [
+      { label: 'Pressure altitude', expr: nf(pa, 0) + ' ft', value: pa },
+      { label: 'ISA deviation', expr: isaLbl(Math.round(isaDev)) + ' (' + nf(isaDev, 1) + ' \u00b0C)', value: isaDev },
+      { label: 'Target power', expr: pwr + '% (2600 lb, POH Sec. 5)', value: pwr }
+    ];
+    used.forEach((bi) => {
+      icols.forEach((ci) => {
+        const c = blocks[bi].cols[ci];
+        let expr;
+        if (c.br) expr = nf(c.br.p0, 0) + '%\u2013' + nf(c.br.p1, 0) + '% rows: ' + nf(c.br[k][0], 1) + ' + ' + nf(c.br.f, 3) + ' \u00d7 (' + nf(c.br[k][1], 1) + ' \u2212 ' + nf(c.br[k][0], 1) + ') = ' + nf(c[k], 2);
+        else expr = pwr + '% is ' + (c.capped ? 'above the top row, top row used (' + nf(c.pwr, 0) + '%)' : 'below the lowest row, lowest row used') + ' = ' + nf(c[k], 2);
+        steps.push({ label: CRUISE_PA[bi] + ' ft, ' + isaLbl(CRUISE_ISA[ci]), expr, value: c[k] });
+      });
+      const v = blocks[bi][k], a = blocks[bi].cols[isaT.i0][k], b = blocks[bi].cols[isaT.i1][k];
+      steps.push({ label: CRUISE_PA[bi] + ' ft at ' + isaLbl(Math.round(isaDev)), expr: nf(a, 2) + ' + ' + nf(isaT.f, 3) + ' \u00d7 (' + nf(b, 2) + ' \u2212 ' + nf(a, 2) + ') = ' + nf(v, 2), value: v });
+    });
+    const v0 = blocks[paT.i0][k], v1 = blocks[paT.i1][k], vv = paT.value;
+    steps.push({ label: 'At pressure altitude', expr: nf(v0, 2) + ' + ' + nf(paT.f, 3) + ' \u00d7 (' + nf(v1, 2) + ' \u2212 ' + nf(v0, 2) + ') = ' + nf(vv, 2), value: vv });
+    steps.push({ label: title, expr: finLbl + nf(paT.value, 3) + ' = ' + fin, value: fin });
+    const tables = used.map((bi) => ({
+      name: 'Cruise, 2600 lb, PA ' + CRUISE_PA[bi] + ' ft', rowLabel: 'RPM / MAP', colLabel: 'ISA \u00b0C (power %, KTAS, GPH)',
+      rows: CRUISE.filter((x) => x[0] === CRUISE_PA[bi]).map((x) => x[1] + ' / ' + x[2]), cols: CRUISE_ISA.map(isaLbl),
+      grid: CRUISE.filter((x) => x[0] === CRUISE_PA[bi]).map((x) => [3, 4, 5].map((j) => x[j][0] + '%, ' + x[j][1] + ', ' + x[j][2])), hit: {}
+    }));
+    const notes = ['SR20 POH Sec. 5 cruise table, 2600 lb, zero wind. Power at the target %, then ISA, then pressure altitude, all linear.'];
+    if (capped) notes.push('Target ' + pwr + '% is not reachable here: the highest table power (' + o.pwr + '%) is used.');
+    if (paT.clamped) notes.push('Pressure altitude outside the table: clamped to table edge.');
+    if (isaT.clamped) notes.push('ISA deviation outside the table: clamped to \u00b130.');
+    return ent(title, unit, steps, tables, notes);
+  };
+  return {
+    tas: build('tas', 'True airspeed', 'kt', o.tas, 'rounded to whole kt: '),
+    ff: build('ff', 'Fuel flow', 'USG/h', o.ff, 'rounded up to 0.1: ')
+  };
 }
 
 /* ---------------- mass & balance ---------------- */
