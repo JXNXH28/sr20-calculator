@@ -313,6 +313,19 @@
     const tileOpts = { maxNativeZoom: 12 - R, maxZoom: 14 + R, attribution: "FAA", keepBuffer: 3, detectRetina: true };
     const OSM_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors';
     const OSM_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+    // Hover boxes live in their own pane above every marker, label and permanent tooltip (marker 600, tooltip 650).
+    map.createPane("hoverTip"); map.getPane("hoverTip").style.zIndex = 700;
+    // One hover box at a time: the airspace box is closed whenever a marker/checkpoint tooltip opens or the pointer is over a (click-through) leg/prep label.
+    let overOwn = 0;
+    const closeAirspaceTips = () => { if (layers.airspace) layers.airspace.eachLayer((l) => l.closeTooltip && l.closeTooltip()); };
+    map.on("tooltipopen", (e) => { const o = e.tooltip.options; if (!o.permanent && o.className !== "asTip") { overOwn++; closeAirspaceTips(); } });
+    map.on("tooltipclose", (e) => { const o = e.tooltip.options; if (!o.permanent && o.className !== "asTip") overOwn = Math.max(0, overOwn - 1); });
+    let overLbl = false;
+    map.on("mousemove", (e) => {
+      const x = e.originalEvent.clientX, y = e.originalEvent.clientY;
+      overLbl = [...map.getContainer().querySelectorAll(".legLbl, .pTxt")].some((el) => { const r = el.getBoundingClientRect(); return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; });
+      if (overLbl) closeAirspaceTips();
+    });
     map.createPane("osmOverlay"); map.getPane("osmOverlay").style.zIndex = 250; // above the chart tiles (200), below airspace/route/markers (400+)
     const tiles = {
       tac: L.tileLayer(tileUrl("VFR_Terminal"), tileOpts), sect: L.tileLayer(tileUrl("VFR_Sectional"), tileOpts),
@@ -350,15 +363,19 @@
     }
     let osmOverlay = null;
     let baseMode = ["auto", "tac", "sect", "osm"].includes(lsGet("ofp.base")) ? lsGet("ofp.base") : "auto";
-    let tacBad = null, tacErr = 0, curLayer = null;
+    let tacBad = null, tacErr = 0, curLayer = null, curUnder = null;
     function applyBase() {
       const want = baseMode === "tac" ? "tac" : baseMode === "sect" ? "sect" : baseMode === "osm" ? "osm" : tacBad || map.getZoom() < 10 ? "sect" : "tac";
       const layer = layerFor(want);
       if (layer !== curLayer) {
-        if (curLayer) map.removeLayer(curLayer);
+        if (curLayer && curLayer !== curUnder) map.removeLayer(curLayer);
         map.setMaxZoom(want === "osm" ? 17 : 14);
         layer.addTo(map); layer.bringToBack(); curLayer = layer;
       }
+      // Auto: the FAA sectional always sits under the TAC (or a hosted layer with bounds), so tiles the top layer lacks reveal it instead of grey.
+      const under = baseMode === "auto" && curLayer !== tiles.sect ? tiles.sect : null;
+      if (under !== curUnder) { if (curUnder && curUnder !== curLayer) map.removeLayer(curUnder); curUnder = under; if (under) under.addTo(map); }
+      if (curUnder) { curUnder.setZIndex(1); curLayer.setZIndex(2); } else curLayer.setZIndex(1);
       $$("#mapctl [data-base]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.base === baseMode)));
     }
     tiles.tac.on("tileerror", () => {
@@ -961,7 +978,7 @@
         // .vtxm = marker root; with chart prep on (.prepOn on the map) the badge is hidden until hover/drag/selected, the .vhit disc stays clickable
         const html = `<div class="vhit"></div><div class="vtx${isApt ? " apt" : ""}${p.proc ? " proc" : ""}">${i === 0 ? "D" : i === route.length - 1 ? "A" : i}</div>`;
         const m = L.marker(ll(p), { draggable: movable, icon: L.divIcon({ className: "vtxm" + (hasCirc(route, i) ? " circ" : "") + (movable ? " mv" : ""), html, iconSize: [0, 0] }), zIndexOffset: 500, title: p.name });
-        m.bindTooltip(esc(p.name), { direction: "top", offset: [0, -12] });
+        m.bindTooltip(esc(p.name), { direction: "top", offset: [0, -12], pane: "hoverTip" });
         m.on("click", (e) => { L.DomEvent.stopPropagation(e); if (mid) openPointPopup(m, p); else if (i > 0) zoomLeg(i - 1); });
         m.on("contextmenu", (e) => { L.DomEvent.stop(e); if (mid) openPointPopup(m, p); });
         if (movable) {
@@ -1772,7 +1789,8 @@
         const st = AS_STYLE[a.cls]; if (!st) return;
         const txt = `${esc(a.name)} · ${AS_LABEL[a.cls] || "Class " + a.cls}<br>${fmtAlt(a.lowerFt, a.lowerRef)} to ${fmtAlt(a.upperFt, "MSL")} ft${a.hours ? "<br>" + esc(a.hours) : ""}<br><i>Verify on chart</i>`;
         const p = L.polygon(a.rings, Object.assign({ fillOpacity: 0.04, fillColor: st.color, opacity: 0.85 }, st));
-        p.bindTooltip(txt, { sticky: true });
+        p.bindTooltip(txt, { sticky: true, pane: "hoverTip", className: "asTip" });
+        p.on("tooltipopen", () => { if (overOwn || overLbl) p.closeTooltip(); });
         p.on("contextmenu", (e) => { L.DomEvent.stop(e); L.popup().setLatLng(e.latlng).setContent(txt).openOn(map); });
         p.addTo(layers.airspace);
       });
@@ -1794,7 +1812,7 @@
         g.fields.forEach((f) => {
           if (seen.has(f.ident)) return; seen.add(f.ident);
           L.circleMarker([f.lat, f.lon], { radius: 11, color: "#d62d20", weight: 2.5, fill: false, bubblingMouseEvents: false })
-            .bindTooltip(`${esc(f.ident)}${f.name ? " " + esc(f.name) : ""}${isNum(f.elev) ? " · " + Math.round(f.elev) + " ft" : ""}<br>leg ${i + 1}: ${f.offNm} NM off track · verify on chart`).addTo(layers.emergency);
+            .bindTooltip(`${esc(f.ident)}${f.name ? " " + esc(f.name) : ""}${isNum(f.elev) ? " · " + Math.round(f.elev) + " ft" : ""}<br>leg ${i + 1}: ${f.offNm} NM off track · verify on chart`, { pane: "hoverTip" }).addTo(layers.emergency);
         });
       });
     }
@@ -1847,19 +1865,19 @@
           // the text reads upright. They start beside the shaft on the side away from the route (+y, where the half barb points).
           const mid = L.point((pa.x + pb.x) / 2, (pa.y + pb.y) / 2), mll = map.layerPointToLatLng(mid);
           const ppn = map.latLngToLayerPoint(ll(Nav.offset({ lat: mll.lat, lon: mll.lng }, 90, 1))).distanceTo(mid); // px per NM here
-          const f = 0.45 * ppn;
+          const K = 2, f = 0.45 * K * ppn; // K: arrow scale vs the original 0.45 NM font (readable next to the chart's own labels)
           if (f >= 6) {
-            const SLOT = 0.6 * ppn, GAP = 0.15 * ppn, h = 2 * SLOT + 0.2 * ppn + SLOT * 0.0, lw = Math.max(1.5, 0.055 * ppn), hw = lw + Math.max(2.2, 0.075 * ppn);
+            const SLOT = 0.6 * K * ppn, GAP = 0.15 * K * ppn, h = 2 * SLOT + 0.2 * K * ppn, lw = Math.min(4, Math.max(1.5, 0.055 * K * ppn)), hw = lw + Math.min(6, Math.max(2.2, 0.075 * K * ppn));
             const maxW = Math.max(...segs.map((t) => t.length)) * f * 0.62, TL = GAP + maxW; // divider length: from the shaft out past the longest field
-            const S0 = 0.2 * ppn + 0.1 * ppn + SLOT / 2, n = (v) => v.toFixed(1);
+            const S0 = 0.3 * K * ppn + SLOT / 2, n = (v) => v.toFixed(1);
             let txt = "", dv = "";
             segs.forEach((t, k) => {
               const xk = h - S0 - SLOT * k;
               txt += `<text transform="translate(${n(xk)},${n(GAP)}) rotate(90)" dominant-baseline="central">${t}</text>`;
               if (k < segs.length - 1) dv += `<line x1="${n(xk - SLOT / 2)}" y1="0" x2="${n(xk - SLOT / 2)}" y2="${n(TL)}"/>`;
             });
-            const lines = `<line x1="${n(-h)}" y1="0" x2="${n(h)}" y2="0"/><line x1="${n(-h)}" y1="0" x2="${n(-h)}" y2="${n(TL)}"/><line x1="${n(h)}" y1="0" x2="${n(h - 0.3 * ppn)}" y2="${n(0.2 * ppn)}"/>` + dv; // half arrowhead: one barb, away from the route
-            const R = Math.ceil(h + TL + hw + 4), W = 2 * R, H = 2 * R, th = Math.atan2(uy, ux) * 180 / Math.PI, off = 1.0 * ppn;
+            const lines = `<line x1="${n(-h)}" y1="0" x2="${n(h)}" y2="0"/><line x1="${n(-h)}" y1="0" x2="${n(-h)}" y2="${n(TL)}"/><line x1="${n(h)}" y1="0" x2="${n(h - 0.3 * K * ppn)}" y2="${n(0.2 * K * ppn)}"/>` + dv; // half arrowhead: one barb, away from the route
+            const R = Math.ceil(Math.hypot(h + hw, TL + hw) + 4), W = 2 * R, H = 2 * R, th = Math.atan2(uy, ux) * 180 / Math.PI, off = 1.0 * K * ppn;
             const svg = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><g transform="translate(${R},${R}) rotate(${th.toFixed(1)})">`
               + `<g class="aw" stroke="#fff" stroke-opacity=".75" stroke-width="${n(hw)}" fill="none" stroke-linecap="round">${lines}</g><g class="ak" stroke="#111" stroke-width="${n(lw)}" fill="none" stroke-linecap="round">${lines}</g>`
               + `<g class="at" style="font-size:${n(f)}px;stroke-width:${n(Math.max(2, f * 0.25))}px">${txt}</g></g></svg>`;
@@ -1869,7 +1887,7 @@
         }
         // highest elevation
         const hi = ctx.msaHigh[r.id];
-        if (hi) L.marker([hi.lat, hi.lon], { icon: L.divIcon({ className: "", html: `<div class="hiMk"><span>${Math.round(hi.ft)}</span></div>`, iconSize: [0, 0] }) }).bindTooltip("Highest point near leg " + (i + 1) + " (verify on chart)").addTo(layers.prep);
+        if (hi) L.marker([hi.lat, hi.lon], { icon: L.divIcon({ className: "", html: `<div class="hiMk"><span>${Math.round(hi.ft)}</span></div>`, iconSize: [0, 0] }) }).bindTooltip("Highest point near leg " + (i + 1) + " (verify on chart)", { pane: "hoverTip" }).addTo(layers.prep);
         // TOC / TOD
         (prof[i] || []).forEach((sg) => {
           const pm = (nm, t) => { // short bar across the route line + plain label to the left of the course
@@ -1997,7 +2015,7 @@
         const txt = `<b>${esc(S.hazardLabel(it))}</b>${it.name ? "<br>" + esc(it.name) : ""}${it.raw ? "<br>" + esc(String(it.raw).replace(/\s+/g, " ").slice(0, 200)) : ""}<br><i>Planning aid: verify in your briefing</i>`;
         const shapes = polys.map((r) => L.polygon(r, st)).concat((it.circles || []).map((c) => L.circle([c.lat, c.lon], Object.assign({ radius: c.radiusNm * 1852 }, st))));
         shapes.forEach((sh) => {
-          sh.bindTooltip(txt, { sticky: true });
+          sh.bindTooltip(txt, { sticky: true, pane: "hoverTip" });
           sh.on("contextmenu", (e) => { L.DomEvent.stop(e); L.popup().setLatLng(e.latlng).setContent(txt).openOn(map); });
           sh.addTo(layers.wx);
         });
@@ -2007,7 +2025,7 @@
         const tb = has(p.tbInt1, p.tbInt2), ic = has(p.icgInt1, p.icgInt2); if (!tb && !ic) return;
         const sev = /SEV|EXTRM/i.test([p.tbInt1, p.tbInt2].join(" ")) ? "#b71c1c" : tb ? (/MOD/i.test([p.tbInt1, p.tbInt2].join(" ")) ? "#ef6c00" : "#f9a825") : "#1976d2";
         L.circleMarker([p.lat, p.lon], { radius: 5, color: "#222", weight: 1, fillColor: sev, fillOpacity: 0.95, pane: "wxPane" })
-          .bindTooltip(`PIREP: ${esc(String(p.rawOb || "").slice(0, 200))}`, { sticky: true }).addTo(layers.wx);
+          .bindTooltip(`PIREP: ${esc(String(p.rawOb || "").slice(0, 200))}`, { sticky: true, pane: "hoverTip" }).addTo(layers.wx);
       });
     }
 
