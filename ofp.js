@@ -194,7 +194,11 @@
     });
     document.addEventListener("keydown", (e) => {
       if (!xSel || e.defaultPrevented) return;
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); xClose(); }
+      if (e.key === "Escape") {
+        const dl = e.target.closest && e.target.closest("dialog"); // another modal (rename, options) gets its own Esc
+        if (dl && !dl.contains(xEl)) return;
+        e.preventDefault(); e.stopPropagation(); xClose();
+      }
       else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && e.target.closest && e.target.closest("#explain, [data-xk]")) { e.preventDefault(); xStep(e.key === "ArrowLeft" ? -1 : 1); }
     }, true);
 
@@ -961,7 +965,8 @@
         m.on("click", (e) => { L.DomEvent.stopPropagation(e); if (mid) openPointPopup(m, p); else if (i > 0) zoomLeg(i - 1); });
         m.on("contextmenu", (e) => { L.DomEvent.stop(e); if (mid) openPointPopup(m, p); });
         if (movable) {
-          m.on("dragstart", () => { dragging = true; });
+          let from = null;
+          m.on("dragstart", () => { dragging = true; from = { lat: p.lat, lon: p.lon }; });
           m.on("drag", () => { const q = m.getLatLng(); p.lat = q.lat; p.lon = q.lng; compute(true); });
           m.on("dragend", () => {
             dragging = false;
@@ -971,6 +976,12 @@
               p.lat = it.lat; p.lon = it.lon; p.name = it.name; p.ident = it.ident || null;
               if (sn.kind === "apt") { p.type = "AIRPORT"; p.lib = "apt"; p.wid = null; } else { p.type = "USER WAYPOINT"; p.lib = sn.kind; p.wid = it.id; }
             } else if (p.lib) { p.lib = null; p.wid = null; p.name = "WP" + ++state.seq; p.ident = null; p.type = "USER WAYPOINT"; }
+            // a typed MSA belongs to the old leg geometry: drop it for both legs touching the moved point (automatic MSA again)
+            if (from && Nav.dist(from, p) >= 0.1) {
+              p.msa = null;
+              const k = state.mid.indexOf(p), nx = k >= 0 ? state.mid[k + 1] || (state.destPt || null) : null;
+              if (nx) nx.msa = null;
+            }
             changed(true);
           });
         }
