@@ -1842,22 +1842,30 @@
           }
           // leg arrow with 1 | MC | EET | MSA/100
           const segs = [String(arrN), p3(r.mc), isNum(r.eet) ? Nav.fmtEet(r.eet) : "?", isNum(r.msa) ? String(Math.round(r.msa / 100)).padStart(2, "0") : "?"];
+          // Sized in chart units (NM), like a mark drawn on the paper chart: it grows and shrinks with the zoom.
           // Fields are stacked ALONG the shaft (leg number next to the head, MSA at the tail), each rotated +90 deg so that in a track-up view
-          // the text reads upright. They start 5 px beside the shaft on the side away from the route (+y, where the half barb points).
-          const SLOT = 16, h = 40, S0 = 11 + SLOT / 2;
-          let txt = "", dv = "";
-          segs.forEach((s, k) => {
-            const xk = h - S0 - SLOT * k;
-            txt += `<text transform="translate(${xk},6) rotate(90)" dominant-baseline="central">${s}</text>`;
-            if (k < segs.length - 1) dv += `<line x1="${xk - SLOT / 2}" y1="-5" x2="${xk - SLOT / 2}" y2="5"/>`;
-          });
-          const lines = `<line x1="${-h}" y1="0" x2="${h}" y2="0"/><line x1="${-h}" y1="-5" x2="${-h}" y2="5"/><line x1="${h}" y1="0" x2="${h - 9}" y2="6"/>` + dv; // half arrowhead: one barb, on the side away from the route
-          const W = 120, H = 120, th = Math.atan2(uy, ux) * 180 / Math.PI;
-          const svg = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><g transform="translate(${W / 2},${H / 2}) rotate(${th.toFixed(1)})">`
-            + `<g class="aw" stroke="#fff" stroke-opacity=".75" stroke-width="4" fill="none" stroke-linecap="round">${lines}</g><g class="ak" stroke="#111" stroke-width="1.6" fill="none" stroke-linecap="round">${lines}</g>`
-            + `<g class="at">${txt}</g></g></svg>`;
-          const cen = L.point(pa.x + (pb.x - pa.x) * 0.3 + nx * ARR_OFF, pa.y + (pb.y - pa.y) * 0.3 + ny * ARR_OFF); // before the middle: drawLegs' label sits there
-          mk(cen, prepIcon("pArrow", W, H, svg));
+          // the text reads upright. They start beside the shaft on the side away from the route (+y, where the half barb points).
+          const mid = L.point((pa.x + pb.x) / 2, (pa.y + pb.y) / 2), mll = map.layerPointToLatLng(mid);
+          const ppn = map.latLngToLayerPoint(ll(Nav.offset({ lat: mll.lat, lon: mll.lng }, 90, 1))).distanceTo(mid); // px per NM here
+          const f = 0.45 * ppn;
+          if (f >= 6) {
+            const SLOT = 0.6 * ppn, GAP = 0.15 * ppn, h = 2 * SLOT + 0.2 * ppn + SLOT * 0.0, lw = Math.max(1.5, 0.055 * ppn), hw = lw + Math.max(2.2, 0.075 * ppn);
+            const maxW = Math.max(...segs.map((t) => t.length)) * f * 0.62, TL = GAP + maxW; // divider length: from the shaft out past the longest field
+            const S0 = 0.2 * ppn + 0.1 * ppn + SLOT / 2, n = (v) => v.toFixed(1);
+            let txt = "", dv = "";
+            segs.forEach((t, k) => {
+              const xk = h - S0 - SLOT * k;
+              txt += `<text transform="translate(${n(xk)},${n(GAP)}) rotate(90)" dominant-baseline="central">${t}</text>`;
+              if (k < segs.length - 1) dv += `<line x1="${n(xk - SLOT / 2)}" y1="0" x2="${n(xk - SLOT / 2)}" y2="${n(TL)}"/>`;
+            });
+            const lines = `<line x1="${n(-h)}" y1="0" x2="${n(h)}" y2="0"/><line x1="${n(-h)}" y1="0" x2="${n(-h)}" y2="${n(TL)}"/><line x1="${n(h)}" y1="0" x2="${n(h - 0.3 * ppn)}" y2="${n(0.2 * ppn)}"/>` + dv; // half arrowhead: one barb, away from the route
+            const R = Math.ceil(h + TL + hw + 4), W = 2 * R, H = 2 * R, th = Math.atan2(uy, ux) * 180 / Math.PI, off = 1.0 * ppn;
+            const svg = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><g transform="translate(${R},${R}) rotate(${th.toFixed(1)})">`
+              + `<g class="aw" stroke="#fff" stroke-opacity=".75" stroke-width="${n(hw)}" fill="none" stroke-linecap="round">${lines}</g><g class="ak" stroke="#111" stroke-width="${n(lw)}" fill="none" stroke-linecap="round">${lines}</g>`
+              + `<g class="at" style="font-size:${n(f)}px;stroke-width:${n(Math.max(2, f * 0.25))}px">${txt}</g></g></svg>`;
+            const cen = L.point(pa.x + (pb.x - pa.x) * 0.3 + nx * off, pa.y + (pb.y - pa.y) * 0.3 + ny * off); // before the middle: drawLegs' label sits there
+            mk(cen, prepIcon("pArrow", W, H, svg));
+          }
         }
         // highest elevation
         const hi = ctx.msaHigh[r.id];
