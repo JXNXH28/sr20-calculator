@@ -12,7 +12,8 @@
     requireAdmin: async () => { throw new Error('Not an admin (fake login)'); },
     profile: async () => user,
     rest: async (path, opts) => (opts && opts.method && opts.method !== 'GET' ? {} : []),
-    rpc: async (fn) => (fn === 'calculate' ? { id: 'dev-' + Date.now(), created_at: now(), balance: user.tokens, charged: false } : {})
+    rpc: async (fn) => (fn === 'calculate' ? { id: 'dev-' + Date.now(), created_at: now(), balance: user.tokens, charged: false }
+      : fn === 'finalize_ofp' ? { id: 1, balance: user.tokens, charged: false } : {})
   };
 
   const KEY = 'sr20calc.v2';
