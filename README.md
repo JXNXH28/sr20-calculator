@@ -85,6 +85,11 @@ fuel, take-off fuel and registration filled in (or offers to replace the route /
   against 3000 ft / 5 SM. Data comes from aviationweather.gov and tfr.faa.gov through the `/api/aw` and `/api/tfr` relays and
   is cached for 5 minutes (button **Refresh weather**). Hazard forecasts only cover about 12 hours. This is a planning aid:
   get an official briefing (1800wxbrief / ForeFlight).
+- Explanations: tap any calculated value in the leg table, or on the PDF preview, to see how it was worked out (steps,
+  POH cruise table, B02 rules), as on the T/O sheet.
+- Chart prep (layer "Chart prep"): checkpoint circles, 10 NM / 2-min ticks, leg arrows (leg – MC – EET – MSA), TOC/TOD and the
+  highest elevation, drawn like the B02 paper chart. With a DEP/ARR procedure the chart starts/ends at the gate. Waypoint
+  numbers show on hover; drag a point to move it (it snaps to nearby library points).
 - **Verify everything on the chart.** The checks and the nav log are an aid, not a substitute for flight preparation.
 - Admin: `/admin.html` counts OFPs and lists them next to the calculation log; ledger rows show as "OFP".
 
