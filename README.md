@@ -6,6 +6,18 @@ the filled PDF is generated client-side onto the original form.
 
 **Training aid only. Verify all values against the THB, the POH and the aircraft weight report.**
 
+## Developing (read this first, humans and coding agents)
+- **Run it without Supabase:** `FAKE_AUTH=1 node server.js`, then open http://localhost:8765.
+  You get a fake signed-in user (`dev/fake-auth.js` is served in place of `/auth.js`) with tokens.
+  You also get a sample flight that is already calculated (KGYR → KBXK, N402AV, both T/O data sheets and the load sheet),
+  so the PDF preview shows straight away. Add `?sample` to the URL to reset to that flight.
+  Use this mode for any UI or PDF work and for checking changes in a browser.
+- **Limits of fake mode:** calculations aren't stored and history is empty. The admin page refuses the fake user.
+  Weather still comes from the real relay. `dev/` is never deployed (`.vercelignore`).
+  The server listens on 127.0.0.1 only.
+- **Tests:** `node test.js` (performance tables, interpolation, mass & balance, nav/fuel rules, weather, safety).
+- **Real login locally:** export `SUPABASE_URL` / `SUPABASE_ANON_KEY` (see below and `docs/SETUP.md`) and run `node server.js`.
+
 ## Use
 The page guides you top to bottom; the banner at the top always names the next missing thing.
 1. **Flight**: route (for example `KGYR → KBXK → KGYR`, stops autocomplete from the LAT approved airport list), date,
@@ -101,9 +113,7 @@ Every push to `main` deploys; other branches get preview URLs. (Hobby and the fr
 
 Set `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` in Vercel (Production + Preview).
 
-**Local:** export the same three variables, `node server.js`, then open http://localhost:8765 (it refuses to start without them). Add `?noserver` to the URL to hide the autofill.
-
-**Offline / UI work:** `FAKE_AUTH=1 node server.js` needs no Supabase: a fake signed-in user (`dev/fake-auth.js`), calculations without tokens or history, and a calculated sample flight (KGYR → KBXK, N402AV) on first visit or with `?sample` in the URL. Local only; `dev/` is not deployed (`.vercelignore`).
+**Local:** export the same three variables, `node server.js`, then open http://localhost:8765 (it refuses to start without them). Add `?noserver` to the URL to hide the autofill. Without Supabase: see **Developing** at the top (`FAKE_AUTH=1`).
 
 ## Files
 - `perf.js` calculations (tables, interpolation, mass & balance, leg weights), tested with `node test.js`
