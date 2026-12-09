@@ -878,4 +878,64 @@ diff('snapshot sheetMode pair', base, chg({ sheetMode: 'pair' }));
   tst('explain vrb no NaN', allNum(vv.explain), JSON.stringify(vv.explain.wind));
 }
 // ==== end explain ====
+// ==== OFP explain traces ====
+{
+  const Nav = require('./nav.js');
+  const tst = (name, ok, extra) => { if (!ok) fail++; console.log((ok ? 'ok   ' : 'FAIL ') + name + (ok ? '' : ' ' + (extra || ''))); };
+  const clean = (e) => !/NaN|undefined|Infinity|\[object/.test(JSON.stringify(e));
+  const walk = (name, e, want) => {
+    tst(name + ' exists', !!e && Array.isArray(e.steps));
+    if (!e || !e.steps) return;
+    tst(name + ' steps non-empty, shape', e.steps.length > 0 && typeof e.title === 'string' && Array.isArray(e.notes) && e.steps.every((st) => typeof st.label === 'string' && typeof st.expr === 'string' && typeof st.value === 'number'));
+    tst(name + ' no NaN/undefined', clean(e), JSON.stringify(e));
+    eq(name + ' last step = shown', e.steps[e.steps.length - 1].value, want, 1e-9);
+  };
+  const ofp = Nav.computeOfp({ toTime: '1006', takeoffFuel: 54.5, reserveMin: 30, cruiseFf: 12.7, rows: [
+    { name: 'PIR', alt: 2700, msa: 6000, mc: null, dist: 5, tas: 146, ff: 12.9, fixed: { min: 5, nm: 5 } },
+    { name: 'Gila Crossing', alt: 2700, msa: 6000, mc: 121, dist: 10, wdir: 250, wspd: 8, tas: 146, ff: 12.9, prevAlt: 2700 },
+    { name: 'North Test Track', alt: 5500, msa: 5500, mc: 124, dist: 18, wdir: 240, wspd: 8, tas: 150, ff: 12.8, prevAlt: 2700 },
+    { name: 'Motown', alt: 6500, msa: 4000, mc: 235, dist: 19, wdir: 240, wspd: 10, tas: 151, ff: 12.7, prevAlt: 5500, pattern: { airwork: 30 } },
+    { name: 'Tire Farm', alt: 6500, msa: 4500, mc: 309, dist: 8, wdir: 240, wspd: 10, tas: 151, ff: 12.9, prevAlt: 6500 },
+    { name: 'E63', alt: 1600, msa: 4500, mc: 245, dist: 16, wdir: 250, wspd: 10, tas: 151, ff: 12.7, prevAlt: 6500, pattern: { touchGo: 3, fullStop: true }, extraMin: 10, extraHow: 'Power Plant DEP into KGEU' }
+  ] });
+  ofp.rows.forEach((r, i) => {
+    const n = 'explain leg ' + (i + 1) + ' ';
+    walk(n + 'eet', r.explain.eet, r.eet); walk(n + 'legFuel', r.explain.legFuel, r.legFuel);
+    walk(n + 'plFuel', r.explain.plFuel, r.plFuel); walk(n + 'minFuel', r.explain.minFuel, r.minFuel);
+    walk(n + 'pto', r.explain.pto, Number(r.pto));
+    if (!r.fixed) { walk(n + 'wca', r.explain.wca, r.wca); walk(n + 'gs', r.explain.gs, r.gs); }
+    else tst(n + 'fixed leg has no wca/gs trace', !r.explain.wca && !r.explain.gs);
+    if (r.extra.min) walk(n + 'extra', r.explain.extra, r.extra.min); else tst(n + 'no extra trace', !r.explain.extra);
+    tst(n + 'how strings kept', typeof r.how.eet === 'string' && typeof r.how.legFuel === 'string');
+  });
+  tst('explain leg 4 climb in eet', /Climb/.test(JSON.stringify(ofp.rows[3].explain.eet.steps)));
+  tst('explain leg 1 cites B02 p42', /B02 p42/.test(JSON.stringify(ofp.rows[0].explain.eet.notes)));
+  // error row: no traces with NaN
+  const bad = Nav.computeOfp({ toTime: '1006', takeoffFuel: 50, reserveMin: 30, cruiseFf: 12.7, rows: [
+    { name: 'A', alt: 5500, mc: 90, dist: 10, wdir: 0, wspd: 120, tas: 100, ff: 12.7 }, { name: 'B', alt: 5500, mc: 90, dist: 10, wdir: 90, wspd: 0, tas: 100, ff: 12.7 }] });
+  tst('explain error row clean', clean(bad.rows.map((r) => r.explain)), JSON.stringify(bad.rows.map((r) => r.explain)));
+  walk('explain error row minFuel', bad.rows[0].explain.minFuel, bad.rows[0].minFuel);
+  // helpers
+  walk('explainMc', Nav.explainMc({ tc: 101.4, variation: 10.2, mc: 91 }), 91);
+  walk('explainMc wrap', Nav.explainMc({ tc: 3, variation: 10, mc: 353 }), 353);
+  walk('explainDist raw', Nav.explainDist({ raw: 17.6, dist: 18 }), 18);
+  walk('explainDist fixed', Nav.explainDist({ raw: 5.1, dist: 5, fixedNm: 5, procName: 'PIR' }), 5);
+  walk('explainMsa auto', Nav.explainMsa({ highFt: 4512, msa: Nav.msa(4512), lat: 33.4, lon: -112.1 }), 6000);
+  walk('explainMsa entered', Nav.explainMsa({ msa: 6000, entered: 7000 }), 7000);
+  walk('explainPto', Nav.explainPto({ toTime: '1006', cumEet: 93, pto: Nav.addHHMM('1006', 93) }), 1139);
+  const tt = Nav.explainTotals(ofp);
+  walk('explainTotals totEet', tt.totEet, ofp.totals.eet); walk('explainTotals totTrip', tt.totTrip, ofp.totals.trip);
+  walk('explainCruiseFf', Nav.explainCruiseFf({ ff: 12.7, alt: 5500, dist: 18 }), 12.7);
+  walk('explainCruiseFf typed', Nav.explainCruiseFf({ ff: 13, override: 13 }), 13);
+  walk('explainMagWind', Nav.explainMagWind({ wdir: 243, wspd: 9.6, alt: 5500, str: '240/10' }), 10);
+  // cruise() trace
+  [{ pa: 5500, isaDev: 10 }, { pa: 2000, isaDev: -30, pwr: 90 }, { pa: 14000, isaDev: 30, pwr: 50 }, { pa: 20000, isaDev: 35, pwr: 40 }, { pa: 900, isaDev: 0, pwr: 65 }].forEach((a) => {
+    const c = P.cruise(a), n = 'explain cruise PA' + a.pa + ' ISA' + a.isaDev + ' ';
+    walk(n + 'tas', c.explain.tas, c.tas); walk(n + 'ff', c.explain.ff, c.ff);
+    tst(n + 'tables', c.explain.tas.tables.length >= 1 && c.explain.tas.tables.every((t) => t.rows.length === t.grid.length));
+  });
+  const c0 = P.cruise({ pa: 5500, isaDev: 10 });
+  eq('cruise unchanged tas', c0.tas, 152, 0); eq('cruise unchanged ff', c0.ff, 12.6, 0);
+}
+// ==== end OFP explain ====
 console.log(fail ? fail + ' FAILED' : 'ALL PASS'); process.exit(fail ? 1 : 0);

@@ -152,6 +152,109 @@ function addHHMM(hhmm, min) {
   return String(Math.floor(t / 60)).padStart(2, '0') + String(t % 60).padStart(2, '0');
 }
 
+/* ---------------- explain traces ---------------- */
+// Same shape as Perf takeoff() explain entries (rendered by explain.js panelHTML):
+// { title, unit, steps: [{ label, expr, value }], tables: [], notes: [] }. The LAST step's value equals the number the OFP shows.
+const nf = (x, d = 1) => (isNum(x) ? String(Math.round(x * Math.pow(10, d)) / Math.pow(10, d)) : '');
+const MINUS = '\u2212';
+const sgn = (x) => (x > 0 ? '+' : x < 0 ? MINUS : '') + nf(Math.abs(x), 0);
+const sgn1 = (x) => (x < 0 ? MINUS : '') + nf(Math.abs(x));
+const ent = (title, unit, steps, notes) => ({ title, unit, steps, tables: [], notes: notes || [] });
+const p3 = (n) => String(Math.round(n) % 360 || 360).padStart(3, '0');
+const NOTE_ROUND = 'Cruise EET is always rounded up to the next whole minute (B02 p79).';
+
+// Wind triangle intermediates for the traces (same maths as windTriangle).
+function triangleParts({ mc, tas, wdir, wspd }) {
+  const ws = isNum(wspd) ? wspd : 0, wd = isNum(wdir) ? wdir : mc;
+  const wa = angDiff(wd, mc), cross = ws * Math.sin(wa * RAD), head = ws * Math.cos(wa * RAD);
+  const wcaRad = Math.asin(cross / tas);
+  return { ws, wd, wa, cross, head, wcaRad, wcaRaw: wcaRad * DEG, gsRaw: tas * Math.cos(wcaRad) - head };
+}
+function explainWca(r, t) {
+  const p = triangleParts(r);
+  return ent('Wind correction angle', '\u00b0', [
+    { label: 'Magnetic course', expr: p3(r.mc) + '\u00b0 MC', value: r.mc },
+    { label: 'Wind (magnetic, from)', expr: p3(p.wd) + '/' + nf(p.ws, 0) + ' kt', value: p.ws },
+    { label: 'Wind angle', expr: p3(p.wd) + ' ' + MINUS + ' ' + p3(r.mc) + ' = ' + sgn(p.wa) + '\u00b0 (+ = wind from the right)', value: p.wa },
+    { label: 'Crosswind', expr: nf(p.ws, 0) + ' kt \u00d7 sin(' + sgn(p.wa) + '\u00b0) = ' + sgn1(p.cross) + ' kt', value: p.cross },
+    { label: 'WCA', expr: 'asin(' + sgn1(p.cross) + ' / ' + r.tas + ' kt TAS) = ' + sgn1(p.wcaRaw) + '\u00b0 \u2192 ' + sgn(t.wca) + '\u00b0', value: t.wca }
+  ], ['Positive WCA = correct to the right; heading = MC + WCA = ' + p3(t.hdg) + '\u00b0.', 'Whole degrees, as on the paper E6B.']);
+}
+function explainGs(r, t) {
+  const p = triangleParts(r);
+  return ent('Ground speed', 'kt', [
+    { label: 'TAS', expr: r.tas + ' kt (' + (r.perfHow ? 'POH cruise' : 'cruise performance') + ')', value: r.tas },
+    { label: 'Wind component along track', expr: nf(p.ws, 0) + ' kt \u00d7 cos(' + sgn(p.wa) + '\u00b0) = ' + sgn1(p.head) + ' kt (+ = headwind)', value: p.head },
+    { label: 'Ground speed', expr: r.tas + ' \u00d7 cos(' + sgn1(p.wcaRaw) + '\u00b0) ' + MINUS + ' (' + sgn1(p.head) + ') = ' + nf(p.gsRaw) + ' kt \u2192 ' + t.gs + ' kt', value: t.gs }
+  ], ['Whole knots.']);
+}
+
+// MC (OFP "MC"): true course at the leg midpoint minus East variation. mc = the value the OFP shows.
+function explainMc({ tc, variation: vr, mc }) {
+  return ent('Magnetic course', '\u00b0', [
+    { label: 'True course at the leg midpoint', expr: nf(tc) + '\u00b0 T', value: tc },
+    { label: 'Magnetic variation', expr: nf(Math.abs(vr)) + '\u00b0 ' + (vr >= 0 ? 'E' : 'W') + ' (East positive)', value: vr },
+    { label: 'Magnetic course', expr: 'TC ' + MINUS + ' variation = ' + nf(tc) + ' ' + MINUS + ' (' + sgn1(vr) + ') = ' + nf(norm360(tc - vr)) + ' \u2192 ' + p3(mc) + '\u00b0', value: mc }
+  ], ['MC = TC ' + MINUS + ' East variation (WMM, taken at the leg midpoint), whole degrees.']);
+}
+// Leg distance: great circle rounded to whole NM (minimum 1), or the fixed ATO procedure distance.
+function explainDist({ raw, dist: d, fixedNm, procName }) {
+  if (isNum(fixedNm)) return ent('Leg distance', 'NM', [
+    { label: 'ATO procedure distance' + (procName ? ' (' + procName + ')' : ''), expr: nf(fixedNm, 0) + ' NM', value: fixedNm }
+  ], ['Fixed ATO legs use the published time and distance (B02 p42).']);
+  return ent('Leg distance', 'NM', [
+    { label: 'Great circle distance', expr: nf(raw) + ' NM', value: raw },
+    { label: 'Whole NM', expr: nf(raw) + ' NM \u2192 ' + nf(d, 0) + ' NM' + (raw >= 0.05 && raw < 0.5 ? ' (minimum 1)' : ''), value: d }
+  ], ['Distance is rounded to whole NM (minimum 1 NM for a leg).']);
+}
+// MSA (B02 p43): highest terrain/obstacle near the leg, up to the next 500 ft, plus 1000 ft. entered = typed override.
+function explainMsa({ highFt, msa: m, lat, lon, entered }) {
+  if (isNum(entered)) return ent('MSA', 'ft', [{ label: 'Entered MSA', expr: nf(entered, 0) + ' ft (typed in)', value: entered }],
+    ['Typed value; the automatic MSA is not used. Verify on the chart.']);
+  const steps = [];
+  if (isNum(highFt)) {
+    const up = Math.ceil(highFt / 500) * 500;
+    steps.push({ label: 'Highest terrain / obstacle', expr: nf(highFt, 0) + ' ft' + (isNum(lat) && isNum(lon) ? ' at ' + nf(lat, 3) + ', ' + nf(lon, 3) : ''), value: highFt });
+    steps.push({ label: 'Round up to the next 500 ft', expr: nf(highFt, 0) + ' \u2192 ' + nf(up, 0) + ' ft', value: up });
+    steps.push({ label: 'MSA', expr: nf(up, 0) + ' + 1000 = ' + nf(up + 1000, 0) + ' ft', value: m });
+  } else steps.push({ label: 'MSA', expr: nf(m, 0) + ' ft', value: m });
+  return ent('MSA', 'ft', steps, ['Highest elevation + 1000 ft, rounded up to the next 500 ft (B02 p43). Automatic value: verify on chart.']);
+}
+// ETO / PTO: T/O time + cumulative EET. pto = 'HHMM' as shown.
+function explainPto({ toTime, cumEet, pto }) {
+  return ent('PTO', '', [
+    { label: 'T/O time', expr: String(toTime), value: Number(toTime) },
+    { label: 'Total EET to this point', expr: fmtEet(cumEet) + ' (' + nf(cumEet, 0) + ' min)', value: cumEet },
+    { label: 'PTO', expr: 'T/O ' + toTime + ' + ' + fmtEet(cumEet) + ' = ' + pto, value: Number(pto) }
+  ], ['Time of arrival at the leg end point.']);
+}
+// Header totals from a computeOfp result: { totEet, totTrip }.
+function explainTotals(out) {
+  const rows = out.rows || [], tot = out.totals || {};
+  const lbl = (r, i) => 'Leg ' + (i + 1) + (r.name ? ' ' + r.name : '');
+  const note = tot.incomplete ? ['Incomplete: a leg with a wind error adds nothing to the totals.'] : [];
+  const e = rows.filter((r) => isNum(r.eet)).map((r) => ({ label: lbl(r, rows.indexOf(r)), expr: fmtEet(r.eet), value: r.eet }));
+  const f = rows.filter((r) => isNum(r.legFuel)).map((r) => ({ label: lbl(r, rows.indexOf(r)), expr: nf(r.legFuel) + ' USG', value: r.legFuel }));
+  e.push({ label: 'Total EET', expr: fmtEet(tot.eet) + ' (' + nf(tot.eet, 0) + ' min)', value: tot.eet });
+  f.push({ label: 'Trip fuel', expr: 'sum of the leg fuels = ' + nf(tot.trip) + ' USG', value: tot.trip });
+  return { totEet: ent('Total EET', 'min', e, note), totTrip: ent('Trip fuel', 'USG', f, note) };
+}
+// Header cruise fuel flow: from the longest cruise leg (or typed). ff = the value shown.
+function explainCruiseFf({ ff, override, alt, dist: d }) {
+  if (isNum(override)) return ent('Cruise fuel flow', 'USG/h', [{ label: 'Entered cruise fuel flow', expr: nf(override) + ' USG/h (typed in)', value: ff }], []);
+  return ent('Cruise fuel flow', 'USG/h', [
+    { label: 'Longest cruise leg', expr: (isNum(d) ? nf(d, 0) + ' NM at ' : '') + (isNum(alt) ? nf(alt, 0) + ' ft' : ''), value: isNum(d) ? d : 0 },
+    { label: 'Fuel flow at that altitude', expr: nf(ff) + ' USG/h (POH cruise table)', value: ff }
+  ], ['Used for approach, airwork and reserve fuel.']);
+}
+// Header cruise magnetic wind: the wind at the altitude flown over the most distance. str = 'DDD/SS' as printed.
+function explainMagWind({ wdir, wspd, alt, str }) {
+  return ent('Cruise magnetic wind', 'kt', [
+    { label: 'Wind at the main cruise altitude', expr: (isNum(alt) ? nf(alt, 0) + ' ft: ' : '') + p3(wdir) + '/' + nf(wspd, 0) + ' kt (magnetic)', value: wspd },
+    { label: 'Direction to 10\u00b0, speed to whole kt', expr: String(str), value: Math.round(wspd) }
+  ], ['Printed as DDD/SS.']);
+}
+
 /* ---------------- the OFP ---------------- */
 // computeOfp rounding decisions (derived from the B02 worked example, SEP-26 pp. 60-85):
 //  * Cruise EET = ceil(dist / GS * 60) (see EET_EPS above). Leg EET = cruise EET + climb minutes + extra minutes.
@@ -176,8 +279,9 @@ function computeOfp(input) {
   (input.rows || []).forEach((r) => {
     const ff = isNum(r.ff) ? r.ff : cruiseFf;
     const o = Object.assign({}, r, { wca: null, gs: null, eet: null, pto: null, legFuel: null, plFuel: null, minFuel: null,
-      climb: { min: 0, gal: 0 }, extra: { min: 0, gal: 0 }, how: {} });
-    const how = o.how;
+      climb: { min: 0, gal: 0 }, extra: { min: 0, gal: 0 }, how: {}, explain: {} });
+    const how = o.how, X = o.explain;
+    let tri = null;
     let cruiseMin = null;
     if (r.fixed && isNum(r.fixed.min)) {
       cruiseMin = r.fixed.min;
@@ -191,30 +295,44 @@ function computeOfp(input) {
         out.rows.push(o);
         return;
       }
-      o.wca = t.wca; o.gs = t.gs;
+      o.wca = t.wca; o.gs = t.gs; tri = t;
+      X.wca = explainWca(r, t); X.gs = explainGs(r, t);
       cruiseMin = eet(r.dist, t.gs);
       how.wca = 'asin(' + r.wspd + ' kt x sin(wind angle ' + Math.round(angDiff(r.wdir, r.mc)) + ') / ' + r.tas + ' kt TAS) = ' + (t.wca > 0 ? '+' : '') + t.wca + '°';
       how.gs = r.tas + ' kt TAS, wind ' + String(Math.round(r.wdir)).padStart(3, '0') + '/' + r.wspd + ', WCA ' + t.wca + '° = ' + t.gs + ' kt';
       how.eet = r.dist + ' NM / ' + t.gs + ' kt = ' + (r.dist / t.gs * 60).toFixed(1) + ' min → ' + fmtEet(cruiseMin);
     }
     // climb add
-    let climbGal = 0;
+    let climbGal = 0, climbH = 0;
     if (!r.fixed && isNum(r.prevAlt) && isNum(r.alt)) {
       const c = climbAdd(r.prevAlt, r.alt);
       o.climb = { min: c.min, gal: c.gal };
       climbGal = c.rawGal;
+      climbH = Math.round((r.alt - r.prevAlt) / 1000) * 1000;
     }
     // approach / airwork remarks
-    let extraGal = 0;
+    let extraGal = 0, patMin = 0;
+    const xSteps = [];
     if (r.pattern) {
       const p = pattern(r.pattern);
       extraGal = p.min / 60 * cruiseFf + p.gal;
       o.extra = { min: p.min, gal: round1(extraGal) };
+      patMin = p.min;
+      const tg = Math.max(0, r.pattern.touchGo | 0), tb = Math.max(0, r.pattern.taxiBack | 0), aw = Math.max(0, r.pattern.airwork || 0);
+      const fiveKind = tg + (r.pattern.fullStop ? 1 : 0);
+      if (fiveKind + tb > 0) {
+        xSteps.push({ label: 'First arrival (incl. first touch-down)', expr: '+10 min', value: 10 });
+        if (fiveKind > 1) xSteps.push({ label: 'Further patterns', expr: (fiveKind - 1) + ' \u00d7 5 min (touch-and-go / final full stop)', value: 5 * (fiveKind - 1) });
+        const tbMin = fiveKind > 0 ? 10 * tb : 10 * (tb - 1);
+        if (tbMin > 0) xSteps.push({ label: 'Full-stop taxi-back', expr: (fiveKind > 0 ? tb : tb - 1) + ' \u00d7 10 min', value: tbMin });
+      }
+      if (aw > 0) xSteps.push({ label: 'Airwork', expr: nf(aw, 0) + ' min', value: aw });
     }
     // Optional fixed extra minutes (ATO rule, e.g. Power Plant DEP into KGEU +10): charged at cruise FF, no remark.
     if (isNum(r.extraMin) && r.extraMin > 0) {
       extraGal += r.extraMin / 60 * cruiseFf;
       o.extra = { min: o.extra.min + r.extraMin, gal: round1(extraGal) };
+      xSteps.push({ label: r.extraHow || 'Extra (ATO rule)', expr: '+' + r.extraMin + ' min at ' + cruiseFf + ' GPH', value: r.extraMin });
       how.extra = (r.extraHow || 'Extra') + ': +' + r.extraMin + ' min at ' + cruiseFf + ' GPH';
     }
     const totalMin = cruiseMin + o.climb.min + o.extra.min;
@@ -225,6 +343,51 @@ function computeOfp(input) {
     cumMin += totalMin; cumFuel += legFuel;
     o.pto = addHHMM(input.toTime, cumMin);
     o.plFuel = round1(input.takeoffFuel - cumFuel);
+    // ---- explain traces (same numbers as above, step by step) ----
+    {
+      const eSteps = [], eNotes = [];
+      if (r.fixed && isNum(r.fixed.min)) {
+        eSteps.push({ label: 'ATO procedure time', expr: fmtEet(cruiseMin) + (isNum(r.fixed.nm) ? ' for ' + r.fixed.nm + ' NM' : ''), value: cruiseMin });
+        eNotes.push('Fixed ATO legs use the published time (B02 p42); no wind triangle and no climb add.');
+      } else {
+        const raw = r.dist / tri.gs * 60;
+        eSteps.push({ label: 'Distance', expr: r.dist + ' NM', value: r.dist });
+        eSteps.push({ label: 'Ground speed', expr: tri.gs + ' kt', value: tri.gs });
+        eSteps.push({ label: 'Cruise time', expr: r.dist + ' / ' + tri.gs + ' \u00d7 60 = ' + raw.toFixed(1) + ' min', value: raw });
+        eSteps.push({ label: 'Rounded up', expr: raw.toFixed(1) + ' \u2192 ' + cruiseMin + ' min', value: cruiseMin });
+        eNotes.push(NOTE_ROUND);
+      }
+      if (o.climb.min) {
+        eSteps.push({ label: 'Climb add', expr: nf(r.prevAlt, 0) + ' \u2192 ' + nf(r.alt, 0) + ' ft, ' + nf(climbH, 0) + ' ft to the nearest 1000 / 2000 \u2192 +' + o.climb.min + ' min', value: o.climb.min });
+        eNotes.push('Climb: +1 min and +0.5 gal per 2000 ft, minutes rounded up (B02 p71-72).');
+      }
+      if (o.extra.min) {
+        eSteps.push({ label: 'Remarks (approach / airwork / extra)', expr: '+' + o.extra.min + ' min', value: o.extra.min });
+        eNotes.push('Approach and airwork minutes (B02 p80-81).');
+      }
+      eSteps.push({ label: 'Leg EET', expr: (o.climb.min || o.extra.min ? fmtEet(cruiseMin) + ' + ' + fmtEet(o.climb.min + o.extra.min) + ' = ' : '') + fmtEet(totalMin) + ' (' + totalMin + ' min)', value: totalMin });
+      X.eet = ent('Leg EET', 'min', eSteps, eNotes);
+      if (o.extra.min || o.extra.gal) {
+        const xs = xSteps.slice();
+        xs.push({ label: 'Extra minutes', expr: '= ' + o.extra.min + ' min', value: o.extra.min });
+        X.extra = ent('Approach / airwork / extra', 'min', xs, ['Fuel: ' + o.extra.min + ' min \u00d7 ' + cruiseFf + ' GPH' + (r.pattern && r.pattern.taxiBack > 0 ? ' + 0.5 gal taxi-back' : '') + ' = ' + extraGal.toFixed(2) + ' gal, added to the leg fuel.', 'B02 p80-81: +10 first arrival, +5 per further pattern, +10 per full-stop taxi-back, plus airwork minutes.']);
+      }
+      const fSteps = [
+        { label: 'Cruise time', expr: cruiseMin + ' min', value: cruiseMin },
+        { label: 'Fuel flow', expr: ff + ' GPH' + (isNum(r.ff) ? ' (this altitude)' : ' (cruise)'), value: ff },
+        { label: 'Cruise fuel', expr: cruiseMin + ' / 60 \u00d7 ' + ff + ' = ' + cruiseFuel.toFixed(1) + ' gal', value: cruiseFuel }
+      ];
+      if (climbGal) fSteps.push({ label: 'Climb fuel', expr: nf(climbH, 0) + ' ft / 2000 \u00d7 0.5 = ' + climbGal.toFixed(2) + ' gal', value: climbGal });
+      if (extraGal) fSteps.push({ label: 'Remarks fuel', expr: o.extra.min + ' min \u00d7 ' + cruiseFf + ' GPH' + (r.pattern && r.pattern.taxiBack > 0 ? ' + 0.5 taxi-back' : '') + ' = ' + extraGal.toFixed(2) + ' gal', value: extraGal });
+      fSteps.push({ label: 'Leg fuel', expr: cruiseFuel.toFixed(1) + (climbGal ? ' + ' + climbGal.toFixed(2) : '') + (extraGal ? ' + ' + extraGal.toFixed(2) : '') + ' = ' + legFuel.toFixed(1) + ' gal', value: legFuel });
+      X.legFuel = ent('Leg fuel', 'USG', fSteps, ['Cruise fuel is on the whole-minute EET and rounded first; climb and remarks fuel are added unrounded and the sum is rounded once to 0.1 (B02 p81).']);
+      X.plFuel = ent('Planned fuel remaining', 'USG', [
+        { label: 'Takeoff fuel', expr: input.takeoffFuel.toFixed(1) + ' USG', value: input.takeoffFuel },
+        { label: 'Burned so far', expr: 'sum of leg fuels to here = ' + round1(cumFuel).toFixed(1) + ' USG', value: round1(cumFuel) },
+        { label: 'Pl. fuel', expr: input.takeoffFuel.toFixed(1) + ' ' + MINUS + ' ' + round1(cumFuel).toFixed(1) + ' = ' + o.plFuel.toFixed(1) + ' USG', value: o.plFuel }
+      ], ['Takeoff fuel minus the running sum of the leg fuels, to 0.1.']);
+      X.pto = explainPto({ toTime: input.toTime, cumEet: cumMin, pto: o.pto });
+    }
     if (o.climb.min || o.extra.min) {
       how.eet += ' + ' + fmtEet(o.climb.min + o.extra.min) + (o.climb.min ? ' climb' : '') + (o.climb.min && o.extra.min ? ' +' : '') + (o.extra.min ? ' remarks' : '') + ' = ' + fmtEet(totalMin);
     }
@@ -241,10 +404,21 @@ function computeOfp(input) {
   let below = null;
   for (let i = rows.length - 1; i >= 0; i--) {
     const r = rows[i];
-    if (below === null) { r.minFuel = reserve; r.how.minFuel = (input.reserveMin || 0) + ' min x ' + cruiseFf + ' GPH = ' + reserve.toFixed(1); }
-    else {
+    if (below === null) {
+      r.minFuel = reserve; r.how.minFuel = (input.reserveMin || 0) + ' min x ' + cruiseFf + ' GPH = ' + reserve.toFixed(1);
+      r.explain.minFuel = ent('Minimum fuel', 'USG', [
+        { label: 'Reserve time', expr: (input.reserveMin || 0) + ' min', value: input.reserveMin || 0 },
+        { label: 'Cruise fuel flow', expr: cruiseFf + ' GPH', value: cruiseFf },
+        { label: 'Min. fuel at destination', expr: (input.reserveMin || 0) + ' / 60 \u00d7 ' + cruiseFf + ' = ' + reserve.toFixed(1) + ' USG', value: reserve }
+      ], ['Final reserve 30 min by day, 45 min by night, at cruise fuel flow.']);
+    } else {
       r.minFuel = round1(below.minFuel + (below.legFuel || 0));
       r.how.minFuel = below.minFuel.toFixed(1) + ' + ' + (below.legFuel || 0).toFixed(1) + ' next leg = ' + r.minFuel.toFixed(1);
+      r.explain.minFuel = ent('Minimum fuel', 'USG', [
+        { label: 'Min. fuel at the next point', expr: below.minFuel.toFixed(1) + ' USG', value: below.minFuel },
+        { label: 'Next leg fuel', expr: (below.legFuel || 0).toFixed(1) + ' USG', value: below.legFuel || 0 },
+        { label: 'Min. fuel here', expr: below.minFuel.toFixed(1) + ' + ' + (below.legFuel || 0).toFixed(1) + ' = ' + r.minFuel.toFixed(1) + ' USG', value: r.minFuel }
+      ], ['Working upward from the destination: reserve plus the fuel of all legs still to fly.']);
     }
     below = r;
   }
@@ -254,6 +428,7 @@ function computeOfp(input) {
 }
 
 const Nav = { dist, brg, mid, along, offset, xtrack, norm360, angDiff, variation, magCourse, windTriangle, eet, climbAdd, pattern, msa,
-  tocNm, todNm, semicircularOk, semicircularAlts, glideReachNm, computeOfp, fmtEet, addHHMM };
+  tocNm, todNm, semicircularOk, semicircularAlts, glideReachNm, computeOfp, fmtEet, addHHMM,
+  explainMc, explainDist, explainMsa, explainPto, explainTotals, explainCruiseFf, explainMagWind };
 if (typeof module !== 'undefined' && module.exports) module.exports = Nav; else root.Nav = Nav;
 })(this);
