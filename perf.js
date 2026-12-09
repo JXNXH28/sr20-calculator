@@ -67,16 +67,54 @@ const ENVELOPE = [[303, 2200], [325, 2200], [466, 3150], [444, 3150]];
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const isNum = (x) => typeof x === 'number' && isFinite(x);
 
-// piecewise-linear interpolation, clamped to the table ends
-function lerp1(xs, ys, x) {
+// piecewise-linear interpolation, clamped to the table ends.
+// Traced variant: { value, i0, i1, f (fraction between xs[i0] and xs[i1]), clamped }
+function lerp1T(xs, ys, x) {
+  const clamped = x < xs[0] || x > xs[xs.length - 1];
   x = clamp(x, xs[0], xs[xs.length - 1]);
   let i = 1;
   while (i < xs.length - 1 && x > xs[i]) i++;
-  return ys[i - 1] + (ys[i] - ys[i - 1]) * (x - xs[i - 1]) / (xs[i] - xs[i - 1]);
+  return {
+    value: ys[i - 1] + (ys[i] - ys[i - 1]) * (x - xs[i - 1]) / (xs[i] - xs[i - 1]),
+    i0: i - 1, i1: i, f: (x - xs[i - 1]) / (xs[i] - xs[i - 1]), clamped
+  };
 }
+const lerp1 = (xs, ys, x) => lerp1T(xs, ys, x).value;
 // grid[row][col], rows along rAxis, cols along cAxis
-function bilerp(rAxis, cAxis, grid, r, c) {
-  return lerp1(rAxis, grid.map((row) => lerp1(cAxis, row, c)), r);
+// Traced variant: { value, r:{i0,i1,f,clamped}, c:{i0,i1,f,clamped}, rowVals:[value@i0, value@i1] }
+function bilerpT(rAxis, cAxis, grid, r, c) {
+  const per = grid.map((row) => lerp1T(cAxis, row, c));
+  const rt = lerp1T(rAxis, per.map((p) => p.value), r);
+  const cc = per[rt.i0];
+  return {
+    value: rt.value,
+    r: { i0: rt.i0, i1: rt.i1, f: rt.f, clamped: rt.clamped },
+    c: { i0: cc.i0, i1: cc.i1, f: cc.f, clamped: cc.clamped },
+    rowVals: [per[rt.i0].value, per[rt.i1].value]
+  };
+}
+const bilerp = (rAxis, cAxis, grid, r, c) => bilerpT(rAxis, cAxis, grid, r, c).value;
+
+/* ---- explain helpers ---- */
+const nf = (x, d = 1) => String(Math.round(x * Math.pow(10, d)) / Math.pow(10, d));
+const signed = (x) => (x >= 0 ? '+' : '\u2212') + nf(Math.abs(x));
+const ent = (title, unit, steps, tables, notes) => ({ title, unit, steps, tables: tables || [], notes: notes || [] });
+const tab2 = (name, rowLabel, rows, colLabel, cols, grid, hit) => ({ name, rowLabel, rows, colLabel, cols, grid, hit });
+const tab1 = (name, rowLabel, rows, grid, hit) => ({ name, rowLabel, rows, grid, hit });
+const clampNotes = (hit) => {
+  const n = [];
+  if (hit.r && hit.r.clamped) n.push('Pressure altitude outside the table: clamped to table edge.');
+  if (hit.c && hit.c.clamped) n.push('OAT outside the table: clamped to table edge.');
+  if (hit.clamped) n.push('Value outside the table: clamped to table edge.');
+  return n;
+};
+function paExplain(elev, qnh, pa) {
+  const hpa = qnh > 80;
+  return ent('Pressure altitude', 'ft', [
+    { label: 'Field elevation', expr: nf(elev, 0) + ' ft', value: elev },
+    { label: 'QNH', expr: nf(qnh, hpa ? 0 : 2) + (hpa ? ' hPa' : ' inHg'), value: qnh },
+    { label: 'Pressure altitude', expr: hpa ? `elev + (1013 \u2212 QNH) \u00d7 30 = ${nf(pa, 0)}` : `elev + (29.92 \u2212 QNH) \u00d7 1000 = ${nf(pa, 0)}`, value: pa }
+  ], [], []);
 }
 
 function pressureAlt(elev, qnh) {
@@ -112,16 +150,42 @@ function speedRow(w) {
 }
 
 /* ---------------- takeoff ---------------- */
+const wfExpr = (head, k) => head >= 0 ? `1 \u2212 0.1 \u00d7 ${nf(head)} / ${k}` : `1 + 0.1 \u00d7 ${nf(-head)} / 2`;
+const wtNote = (w, tbl) => (w === tbl ? [] : [`Weight ${nf(w, 0)} lb: next higher table weight (${tbl}), no weight interpolation.`]);
+
 function takeoff(i) {
   const o = { warn: [] };
+  const X = o.explain = {};
   const pa = pressureAlt(i.elev, i.qnh);
   o.pa = pa;
-  if (isNum(pa) && isNum(i.oat)) { o.isa = isaTemp(pa); o.da = densityAlt(pa, i.oat); }
-  if (isNum(o.da)) o.ff = lerp1(FF_ALT, FF_GPH, o.da);
+  if (isNum(pa)) X.pa = paExplain(i.elev, i.qnh, pa);
+  if (isNum(pa) && isNum(i.oat)) {
+    o.isa = isaTemp(pa); o.da = densityAlt(pa, i.oat);
+    const isaStep = { label: 'ISA temperature', expr: `15 \u2212 2 \u00d7 ${nf(pa, 0)} / 1000 = ${o.isa} \u00b0C (whole degrees)`, value: o.isa };
+    X.isa = ent('ISA temperature', '°C', [{ label: 'Pressure altitude', expr: nf(pa, 0) + ' ft', value: pa }, isaStep]);
+    X.da = ent('Density altitude', 'ft', [
+      { label: 'Pressure altitude', expr: nf(pa, 0) + ' ft', value: pa },
+      { label: 'OAT', expr: nf(i.oat, 0) + ' °C', value: i.oat }, isaStep,
+      { label: 'Density altitude', expr: `PA + 120 \u00d7 (OAT \u2212 ISA) = ${nf(pa, 0)} + 120 \u00d7 (${nf(i.oat, 0)} \u2212 ${o.isa}) = ${nf(o.da, 0)}`, value: o.da }
+    ]);
+  }
+  if (isNum(o.da)) {
+    const h = lerp1T(FF_ALT, FF_GPH, o.da);
+    o.ff = h.value;
+    X.ff = ent('Fuel flow', 'GPH', [
+      { label: 'Density altitude', expr: nf(o.da, 0) + ' ft', value: o.da },
+      { label: 'Fuel flow', expr: `${FF_GPH[h.i0]} + ${nf(h.f, 2)} \u00d7 (${FF_GPH[h.i1]} \u2212 ${FF_GPH[h.i0]}) = ${nf(o.ff)}`, value: o.ff }
+    ], [tab1('Fuel flow vs density altitude', 'Density altitude (ft)', FF_ALT, FF_GPH, h)], clampNotes(h));
+  }
   const w = i.tow;
   if (isNum(w)) {
     const row = speedRow(w);
     o.vr = row[1]; o.vlof = row[2];
+    const ri = SPEEDS.indexOf(row);
+    const spTab = (col, nm) => tab1(nm, 'Weight (lb)', SPEEDS.map((r) => r[0]), SPEEDS.map((r) => r[col]), { row: ri });
+    const spNote = ['Next higher table weight (' + row[0] + ' lb), no interpolation.'];
+    X.vr = ent('Rotation speed VR', 'KIAS', [{ label: 'T/O mass', expr: nf(w, 0) + ' lb', value: w }, { label: 'VR at ' + row[0] + ' lb', expr: 'table row ' + row[0] + ' lb', value: o.vr }], [spTab(1, 'Takeoff speeds, VR (KIAS)')], spNote);
+    X.vlof = ent('Lift-off speed VLOF', 'KIAS', [{ label: 'T/O mass', expr: nf(w, 0) + ' lb', value: w }, { label: 'VLOF at ' + row[0] + ' lb', expr: 'table row ' + row[0] + ' lb', value: o.vlof }], [spTab(2, 'Takeoff speeds, VLOF (KIAS)')], spNote);
     if (w > 3150) o.warn.push('Takeoff weight above 3150 lb');
   }
   const wc = windComponents(i.wdir, i.wspd, i.wgust, i.hdg, i.vrbWorst !== false);
@@ -129,17 +193,30 @@ function takeoff(i) {
   if (wc) {
     o.head = wc.head; o.cross = wc.cross;
     if (wc.head < -10) o.warn.push('Tailwind above 10 kt – beyond handbook data');
+    const g = Math.max(isNum(i.wgust) ? i.wgust : 0, i.wspd);
+    const notes = ['Headwind uses the steady wind; tailwind and crosswind use the gust (conservative).'];
+    if (wc.vrb) notes.unshift('Variable wind: worst case assumed, full tailwind and full crosswind' + (i.vrbWorst === false ? ' (switched off: no wind effect).' : '.'));
+    const steps = [];
+    if (!wc.vrb) {
+      steps.push({ label: 'Wind', expr: `${nf(i.wdir, 0)}\u00b0 / ${nf(i.wspd, 0)} kt` + (g > i.wspd ? ` G${nf(g, 0)}` : ''), value: i.wspd });
+      steps.push({ label: 'Angle to runway', expr: `${nf(i.wdir, 0)}\u00b0 \u2212 ${nf(i.hdg, 0)}\u00b0 = ${nf(wc.angle, 0)}\u00b0`, value: wc.angle });
+    }
+    steps.push({ label: wc.head >= 0 ? 'Headwind' : 'Tailwind', expr: wc.vrb ? 'variable wind' : `${nf(wc.head >= 0 ? i.wspd : g, 0)} \u00d7 cos(${nf(wc.angle, 0)}\u00b0) = ${nf(wc.head)} kt`, value: wc.head });
+    steps.push({ label: 'Crosswind', expr: wc.vrb ? 'variable wind' : `${nf(g, 0)} \u00d7 sin(${nf(wc.angle, 0)}\u00b0) = ${nf(wc.cross)} kt`, value: wc.cross });
+    X.wind = ent('Wind components', 'kt', steps, [], notes);
   }
   if (isNum(pa) && isNum(i.oat) && isNum(w)) {
     if (pa > 10000) o.warn.push('Pressure altitude above table (10000 ft)');
     if (i.oat > 50) o.warn.push('OAT above table (50 °C) – use caution');
     const tbl = w <= 2600 ? 2600 : 3150; // no weight interpolation: next higher table weight (conservative)
-    const at = (set) => bilerp(PAS, TEMPS, TO[tbl][set], pa, i.oat);
-    let gr = at('gr'), tot = at('tot');
-    const wf = windFactor(wc ? wc.head : 0, 12);
+    const grH = bilerpT(PAS, TEMPS, TO[tbl].gr, pa, i.oat), totH = bilerpT(PAS, TEMPS, TO[tbl].tot, pa, i.oat);
+    let gr = grH.value, tot = totH.value;
+    const head = wc ? wc.head : 0;
+    const wf = windFactor(head, 12);
     gr *= wf; tot *= wf;
     const slope = isNum(i.slope) ? i.slope : 0;
-    let pct = slope >= 0 ? lerp1(SLOPE_PA, TO_UP, pa) * slope : -lerp1(SLOPE_PA, TO_DOWN, pa) * -slope;
+    const slopeH = slope >= 0 ? lerp1T(SLOPE_PA, TO_UP, pa) : lerp1T(SLOPE_PA, TO_DOWN, pa);
+    let pct = slope >= 0 ? slopeH.value * slope : -slopeH.value * -slope;
     if (i.surf === 'dry') pct += 15;
     if (i.surf === 'wet') o.warn.push('No takeoff data for wet grass');
     const add = gr * pct / 100;
@@ -147,19 +224,58 @@ function takeoff(i) {
     if (i.ac) { gr += 300; tot += 400; }
     o.tor = gr; o.tod = tot;
     if (isNum(i.len) && tot > i.len) o.warn.push('Takeoff distance over 50 ft exceeds runway length');
+    // explain: same numbers as above, recorded step by step
+    const mk = (title, h, base, tabName, acAdd, key) => {
+      const steps = [{ label: 'Table value', expr: `PA ${nf(pa, 0)} ft, OAT ${nf(i.oat, 0)} \u00b0C, ${tbl} lb`, value: base }];
+      let v = base * wf;
+      steps.push({ label: 'Wind correction', expr: `\u00d7 (${wfExpr(head, 12)} = ${nf(wf, 3)})`, value: v });
+      if (slope !== 0) steps.push({ label: 'Slope', expr: `${nf(slopeH.value)} %/1 % ${slope >= 0 ? 'up' : 'down'} \u00d7 ${nf(Math.abs(slope))} % = ${signed(slopeH.value * slope)} %`, value: slope >= 0 ? slopeH.value * slope : -slopeH.value * -slope });
+      if (i.surf === 'dry') steps.push({ label: 'Grass (dry)', expr: '+15 %', value: 15 });
+      steps.push({ label: 'Added by slope / surface', expr: `ground roll ${nf(grW)} \u00d7 ${signed(pct)} % = ${signed(add)} ft`, value: add });
+      v += add;
+      steps.push({ label: 'After corrections', expr: nf(v, 0) + ' ft', value: v });
+      if (i.ac) { v += acAdd; steps.push({ label: 'Air conditioning', expr: '+' + acAdd + ' ft', value: v }); }
+      steps.push({ label: title, expr: nf(v, 0) + ' ft', value: v });
+      const notes = wtNote(w, tbl).concat(clampNotes(h));
+      if (i.surf === 'wet') notes.push('No takeoff data for wet grass.');
+      if (wc && wc.head < 0) notes.push('Tailwind: +10 % per 2 kt.');
+      return ent(title, 'ft', steps, [tab2(tabName, 'Pressure altitude (ft)', PAS, 'OAT (°C)', TEMPS, TO[tbl][key], h)], notes);
+    };
+    const grW = grH.value * wf; // ground roll after wind: base for the slope/surface addition
+    X.tor = mk('Takeoff ground roll', grH, grH.value, `Takeoff ground roll, ${tbl} lb (flaps 50%)`, 300, 'gr');
+    X.tod = mk('Takeoff distance over 50 ft', totH, totH.value, `Takeoff distance over 50 ft, ${tbl} lb (flaps 50%)`, 400, 'tot');
   }
   if (isNum(pa) && isNum(i.oat) && isNum(w)) {
     const tbl = w <= 2600 ? 2600 : 3150; // no weight interpolation: next higher table weight
-    let roc = bilerp(ROC_PA, ROC_T, ROC[tbl], pa, i.oat);
-    if (i.ac) roc -= 75;
+    const h = bilerpT(ROC_PA, ROC_T, ROC[tbl], pa, i.oat);
+    let roc = h.value;
+    const steps = [{ label: 'Table value', expr: `PA ${nf(pa, 0)} ft, OAT ${nf(i.oat, 0)} \u00b0C, ${tbl} lb`, value: h.value }];
+    if (i.ac) { roc -= 75; steps.push({ label: 'Air conditioning', expr: '−75 ft/min', value: roc }); }
     o.roc = roc;
+    steps.push({ label: 'Rate of climb', expr: nf(roc, 0) + ' ft/min', value: roc });
+    X.roc = ent('Rate of climb', 'ft/min', steps, [tab2(`Rate of climb, ${tbl} lb (flaps 50%)`, 'Pressure altitude (ft)', ROC_PA, 'OAT (°C)', ROC_T, ROC[tbl], h)], wtNote(w, tbl).concat(clampNotes(h)));
   }
   if (isNum(pa)) {
-    o.vy = lerp1(ROC_PA, ROC_VY, pa);
+    const h = lerp1T(ROC_PA, ROC_VY, pa);
+    o.vy = h.value;
+    X.vy = ent('Best rate of climb speed Vy', 'KIAS', [
+      { label: 'Pressure altitude', expr: nf(pa, 0) + ' ft', value: pa },
+      { label: 'Vy', expr: `${ROC_VY[h.i0]} + ${nf(h.f, 2)} \u00d7 (${ROC_VY[h.i1]} \u2212 ${ROC_VY[h.i0]}) = ${nf(o.vy)}`, value: o.vy }
+    ], [tab1('Vy vs pressure altitude', 'Pressure altitude (ft)', ROC_PA, ROC_VY, h)], clampNotes(h));
     if (wc && isNum(o.da)) {
       const tas = o.vy * (1 + 0.02 * o.da / 1000);
       o.wca = Math.asin(clamp(wc.cross / tas, -1, 1)) * 180 / Math.PI;
+      X.wca = ent('Wind correction angle', '°', [
+        { label: 'Vy', expr: nf(o.vy) + ' kt', value: o.vy },
+        { label: 'TAS', expr: `Vy \u00d7 (1 + 0.02 \u00d7 DA/1000) = ${nf(o.vy)} \u00d7 (1 + 0.02 \u00d7 ${nf(o.da / 1000, 2)}) = ${nf(tas)} kt`, value: tas },
+        { label: 'Crosswind', expr: nf(wc.cross) + ' kt', value: wc.cross },
+        { label: 'Wind correction angle', expr: `asin(${nf(wc.cross)} / ${nf(tas)}) = ${nf(o.wca)}\u00b0`, value: o.wca }
+      ]);
     }
+  }
+  for (const k of Object.keys(X)) {
+    const st = X[k].steps;
+    if (!st.length || !isNum(st[st.length - 1].value)) delete X[k];
   }
   return o;
 }
@@ -167,25 +283,39 @@ function takeoff(i) {
 /* ---------------- landing ---------------- */
 function landing(i) {
   const o = { warn: [] };
+  const X = o.explain = {};
   const pa = pressureAlt(i.elev, i.qnh);
   o.pa = pa;
+  if (isNum(pa)) X.pa = paExplain(i.elev, i.qnh, pa);
   const w = i.w;
   if (isNum(w)) {
     const idx = i.flaps === 0 ? 3 : i.flaps === 50 ? 4 : 5;
-    o.vref = speedRow(w)[idx];
+    const row = speedRow(w);
+    o.vref = row[idx];
+    X.vref = ent('Reference speed VREF', 'KIAS', [
+      { label: 'Landing mass', expr: nf(w, 0) + ' lb', value: w },
+      { label: `VREF at ${row[0]} lb, flaps ${idx === 3 ? 0 : idx === 4 ? 50 : 100}%`, expr: 'table row ' + row[0] + ' lb', value: o.vref }
+    ], [tab1(`Landing speeds, VREF flaps ${idx === 3 ? 0 : idx === 4 ? 50 : 100}% (KIAS)`, 'Weight (lb)', SPEEDS.map((r) => r[0]), SPEEDS.map((r) => r[idx]), { row: SPEEDS.indexOf(row) })], ['Next higher table weight (' + row[0] + ' lb), no interpolation.']);
     if (w > 3150) o.warn.push('Landing weight above 3150 lb');
     const wc = windComponents(i.wdir, i.wspd, i.wgust, i.hdg, i.vrbWorst !== false);
     o.wind = wc;
     const half = Math.max(0, ((isNum(i.wgust) ? i.wgust : 0) - (isNum(i.wspd) ? i.wspd : 0)) / 2);
     o.vtgt = Math.round(o.vref + half);
+    X.vtgt = ent('Target speed', 'KIAS', [
+      { label: 'VREF', expr: nf(o.vref, 0) + ' kt', value: o.vref },
+      { label: 'Half gust factor', expr: `(${nf(isNum(i.wgust) ? i.wgust : 0, 0)} \u2212 ${nf(isNum(i.wspd) ? i.wspd : 0, 0)}) / 2 = ${nf(half)} kt`, value: half },
+      { label: 'Target speed', expr: `round(${nf(o.vref, 0)} + ${nf(half)}) = ${o.vtgt}`, value: o.vtgt }
+    ]);
     if (wc) o.head = wc.head, o.cross = wc.cross;
     if (wc && wc.head < -10) o.warn.push('Landing tailwind above 10 kt – beyond handbook data');
     if (isNum(pa) && isNum(i.oat)) {
       if (pa > 10000) o.warn.push('Landing: pressure altitude above table');
       if (i.oat > 50) o.warn.push('Landing: OAT above table – use caution');
       const t = LAND[i.flaps];
-      let gr = bilerp(PAS, TEMPS, t.gr, pa, i.oat), tot = bilerp(PAS, TEMPS, t.tot, pa, i.oat);
-      const wf = windFactor(wc ? wc.head : 0, 13);
+      const grH = bilerpT(PAS, TEMPS, t.gr, pa, i.oat), totH = bilerpT(PAS, TEMPS, t.tot, pa, i.oat);
+      let gr = grH.value, tot = totH.value;
+      const head = wc ? wc.head : 0;
+      const wf = windFactor(head, 13);
       gr *= wf; tot *= wf;
       const slope = isNum(i.slope) ? i.slope : 0;
       let pct = slope < 0 ? 27 * -slope : -9 * slope; // downslope increases
@@ -194,6 +324,21 @@ function landing(i) {
       const add = gr * pct / 100;
       o.gr = gr + add; o.tot = tot + add;
       if (isNum(i.len) && o.tot > i.len) o.warn.push('Landing distance over 50 ft exceeds runway length');
+      const mk = (title, h, key, nm) => {
+        const steps = [{ label: 'Table value', expr: `PA ${nf(pa, 0)} ft, OAT ${nf(i.oat, 0)} \u00b0C, flaps ${i.flaps}%`, value: h.value }];
+        steps.push({ label: 'Wind correction', expr: `\u00d7 (${wfExpr(head, 13)} = ${nf(wf, 3)})`, value: h.value * wf });
+        if (slope !== 0) steps.push({ label: 'Slope', expr: slope < 0 ? `27 %/1 % \u00d7 ${nf(-slope)} % down = +${nf(27 * -slope)} %` : `\u22129 %/1 % \u00d7 ${nf(slope)} % up = \u2212${nf(9 * slope)} %`, value: slope < 0 ? 27 * -slope : -9 * slope });
+        if (i.surf === 'dry') steps.push({ label: 'Grass (dry)', expr: '+20 %', value: 20 });
+        if (i.surf === 'wet') steps.push({ label: 'Grass (wet)', expr: '+60 %', value: 60 });
+        steps.push({ label: 'Added by slope / surface', expr: `ground roll ${nf(gr)} \u00d7 ${signed(pct)} % = ${signed(add)} ft`, value: add });
+        const v = key === 'gr' ? o.gr : o.tot;
+        steps.push({ label: title, expr: `${nf(h.value * wf)} + ${nf(add)} = ${nf(v, 0)} ft`, value: v });
+        const notes = clampNotes(h);
+        if (wc && wc.head < 0) notes.push('Tailwind: +10 % per 2 kt.');
+        return ent(title, 'ft', steps, [tab2(nm, 'Pressure altitude (ft)', PAS, 'OAT (°C)', TEMPS, t[key], h)], notes);
+      };
+      X.gr = mk('Landing ground roll', grH, 'gr', `Landing ground roll, flaps ${i.flaps}%`);
+      X.tot = mk('Landing distance over 50 ft', totH, 'tot', `Landing distance over 50 ft, flaps ${i.flaps}%`);
     }
   }
   return o;
@@ -364,6 +509,6 @@ function legWeights(zfm, fuelTO, legs) {
   return o;
 }
 
-const Perf = { TO, LAND, ROC, SPEEDS, ENVELOPE, ARM, MAX, LB_PER_USG, lerp1, bilerp, pressureAlt, isaTemp, densityAlt, cruise, windComponents, speedRow, takeoff, landing, loadSheet, legWeights, inPoly, isNum };
+const Perf = { TO, LAND, ROC, SPEEDS, ENVELOPE, ARM, MAX, LB_PER_USG, lerp1, bilerp, lerp1T, bilerpT, pressureAlt, isaTemp, densityAlt, cruise, windComponents, speedRow, takeoff, landing, loadSheet, legWeights, inPoly, isNum };
 if (typeof module !== 'undefined' && module.exports) module.exports = Perf; else root.Perf = Perf;
 })(this);
