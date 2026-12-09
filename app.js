@@ -414,24 +414,21 @@
   // T/O data sheet: label coordinates come from the form; value goes just below each label.
   const DY2 = -278.2; // second box offset
   function drawSheet(c, dy, S, occ) {
-    const v = (text, x, ly, o) =>
-      put(c, text, x, ly - 14 + dy, Object.assign({ size: 10, maxW: 66 }, o));
-    const C1 = 169.2,
-      C2 = 241.2,
-      C3 = 313.2,
-      C4 = 385.3;
+    const FM = Explain.F; // field positions (shared with the click-to-explain overlay)
+    const v = (text, key, o) =>
+      put(c, text, FM[key].x, FM[key].ly - 14 + dy, Object.assign({ size: 10, maxW: 66 }, o));
     const bad = (a, b) => (fin(a) && fin(b) && a > b ? { color: RED } : {});
     const t = S.t,
       l = S.l;
-    v(S.dateac, C1, 646.3, { size: 8.5 });
-    v(S.apt, C1, 622.5);
-    v(S.elev, C1, 598.9);
-    v(S.rwy, C1, 575.1);
-    v(S.len, C1, 551.4);
-    v(r0(S.tow), C2, 646.3);
-    v(S.trim, C2, 598.9);
-    v(r0(t.vr), C2, 575.1);
-    v(r0(t.vlof), C2, 551.4);
+    v(S.dateac, "dateac", { size: 8.5 });
+    v(S.apt, "apt");
+    v(S.elev, "elev");
+    v(S.rwy, "rwy");
+    v(S.len, "len");
+    v(r0(S.tow), "tow");
+    v(S.trim, "trim");
+    v(r0(t.vr), "vr");
+    v(r0(t.vlof), "vlof");
     if (occ >= 1 && occ <= 4) {
       const cx = 259.4 + 7.2 * (occ - 1) + 1.7,
         cy = 606.5 + dy + 2.1;
@@ -444,36 +441,34 @@
         borderWidth: 0.9,
       });
     }
-    v(r10(t.tor), C3, 646.3, bad(t.tor, S.lenN));
-    v(r10(t.tod), C3, 620.3, bad(t.tod, S.lenN));
-    v(r0(t.roc), C3, 559.1);
+    v(r10(t.tor), "tor", bad(t.tor, S.lenN));
+    v(r10(t.tod), "tod", bad(t.tod, S.lenN));
+    v(r0(t.roc), "roc");
     // nothing known about the weather yet: leave the wind boxes empty instead of printing CALM
     const noWx = !fin(S.wdir) && !fin(S.wspd) && !fin(S.qnh) && !fin(S.oat);
-    if (!noWx) v(windStr(S.wdir, S.wspd, S.wgust), C1, 526.0);
+    if (!noWx) v(windStr(S.wdir, S.wspd, S.wgust), "wind");
     if (noWx) {
       /* empty */
     } else if (isCalm(S.wdir, S.wspd)) {
-      v("0 / 0°", C1, 502.3);
-      v("HW 0", C1, 478.6);
+      v("0 / 0°", "cross");
+      v("HW 0", "head");
     } else if (t.wind) {
       const sd = (x) => (t.wind.vrb ? "" : side(x)); // variable wind has no side
       v(
         `${r0(Math.abs(t.cross))}${sd(t.cross)} / ${fin(t.wca) ? r0(Math.abs(t.wca)) + "°" + sd(t.wca) : ""}`,
-        C1,
-        502.3,
+        "cross",
       );
       v(
         t.head >= 0 ? `HW ${r0(t.head)}` : `TW ${r0(-t.head)}`,
-        C1,
-        478.6,
+        "head",
         t.head < 0 ? { color: RED } : {},
       );
     }
-    v(qnhStr(S.qnh), C2, 526.0);
-    v(r0(t.pa), C2, 502.3);
-    v(fin(t.ff) ? r1(t.ff) : "", C2, 478.6);
-    v(fin(S.oat) ? String(S.oat) : "", C3, 525.1);
-    v(r0(t.da), C3, 488.5);
+    v(qnhStr(S.qnh), "qnh");
+    v(r0(t.pa), "pa");
+    v(fin(t.ff) ? r1(t.ff) : "", "ff");
+    v(fin(S.oat) ? String(S.oat) : "", "oat");
+    v(r0(t.da), "da");
     // ATIS / remarks
     if (S.remarks) {
       wrap(c.bold, S.remarks, 8, 118)
@@ -483,15 +478,15 @@
     // landing data
     if (fin(S.ldw)) {
       const w = `${r0(S.ldw)} / ${r0(l.vref)} / ${r0(l.vtgt)}`;
-      put(c, w, C4, 502.3 - 14 + dy, { size: 10, maxW: 90 });
-      put(c, "F" + S.lflaps, C4 + 96, 502.3 - 14 + dy, { size: 7 });
+      put(c, w, FM.ldw.x, FM.ldw.ly - 14 + dy, { size: 10, maxW: 90 });
+      put(c, "F" + S.lflaps, FM.ldw.x + 96, FM.ldw.ly - 14 + dy, { size: 7 });
     }
     if (fin(l.tot)) {
       put(
         c,
         `${S.lapt ? S.lapt + "  " : ""}${r0(S.llen)} / ${r10(l.tot)}`,
-        C4,
-        478.6 - 14 + dy,
+        FM.ltot.x,
+        FM.ltot.ly - 14 + dy,
         Object.assign({ size: 10, maxW: 118 }, bad(l.tot, S.llen)),
       );
     }
