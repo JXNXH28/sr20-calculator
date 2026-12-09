@@ -413,11 +413,15 @@ diff('snapshot sheetMode pair', base, chg({ sheetMode: 'pair' }));
   eq('fixed leg covers', OP.covers(fx).join() === '0,4,5' ? 1 : 0, 1, 0);
   eq('non-fixed leg covers all XXX', OP.covers(mkLog(2)).join() === '0,1,2,3,4,5' ? 1 : 0, 1, 0);
   eq('non-fixed leg prints GS and WCA', OP.layout(mkLog(2), hdr).filter((it) => it.text === '105' || it.text === '-4').length >= 2 ? 1 : 0, 1, 0);
-  // long name truncated to the cell
+  // a single word far too long for the cell
   const LL = OP.layout({ rows: [mkRow(0, { name: 'A'.repeat(30), ident: 'A'.repeat(30) })], totals: { eet: 7, trip: 1.5 } }, hdr);
-  const ln = LL.find((it) => /^A+$/.test(it.text));
-  eq('long WPT name fits cell', ln.text.length * ln.size * 0.5 <= OP.cell('left', 0, 'wpt', 0).x1 - OP.cell('left', 0, 'wpt', 0).x0 ? 1 : 0, 1, 0);
-  console.log((ln.text.length < 30 ? 'ok   ' : 'FAIL ') + 'long WPT name truncated'); if (ln.text.length >= 30) fail++;
+  const wl = LL.filter((it) => /^A+-?$/.test(it.text));
+  const wcell = OP.cell('left', 0, 'wpt', 0);
+  eq('long WPT name uses 3 lines', wl.length, 3, 0);
+  eq('long WPT name lines fit cell', wl.every((it) => it.text.length * it.size * 0.5 <= wcell.x1 - wcell.x0 - 2) ? 1 : 0, 1, 0);
+  // 30 capitals cannot fit 3 lines at 5.5 pt even hyphen-broken: as many letters as fit, never more than the cell
+  const nA = wl.reduce((n, it) => n + it.text.replace('-', '').length, 0);
+  console.log((nA >= 20 && nA <= 30 ? 'ok   ' : 'FAIL ') + 'long WPT word hyphen-broken over 3 lines (' + nA + ' of 30 letters)'); if (!(nA >= 20 && nA <= 30)) fail++;
   // wind error leg and non-finite values: never NaN/undefined
   const bad = { rows: [mkRow(0, { error: 'wind', gs: NaN, wca: undefined, eet: NaN, legFuel: NaN, plFuel: NaN, minFuel: NaN, pto: undefined, dist: Infinity }), mkRow(1, { mc: NaN, alt: undefined, msa: null })], totals: { eet: NaN, trip: NaN } };
   const hb = Object.assign({}, hdr, { cruiseFf: NaN, takeoffFuel: undefined, magWind: 'NaN/undefined' });
@@ -451,6 +455,36 @@ diff('snapshot sheetMode pair', base, chg({ sheetMode: 'pair' }));
   console.log((ok ? 'ok   ' : 'FAIL ') + 'OFP buildPdf bytes ' + out.join(' ')); if (!ok) fail++;
 }
 // ==== end print ====
+// ==== wpt wrap tests (OFP) ====
+{
+  const OPW = require('./ofpprint.js');
+  const tst = (name, ok, extra) => { if (!ok) fail++; console.log((ok ? 'ok   ' : 'FAIL ') + name + (ok ? '' : ' ' + (extra || ''))); };
+  const hdrW = { from: 'KGYR', to: 'KE63' };
+  const oneRow = (o) => ({ rows: [Object.assign({ name: 'PT0', ident: 'PT0', alt: 5500, msa: 6000, mc: 90, dist: 12.3, wca: -4, gs: 105, eet: 7, pto: '1013', legFuel: 1.5, plFuel: 50.0, minFuel: 20.1, fixed: null, pattern: null }, o)], totals: { eet: 7, trip: 1 } });
+  // WPT items of leg 1 (left side): the items whose box is the whole WPT cell, top row first
+  const wptItems = (log) => {
+    const b = OPW.cell('left', 0, 'wpt', 'both');
+    const cx = (b.x0 + b.x1) / 2;
+    return OPW.layout(log, hdrW).filter((it) => it.x0 === b.x0 && it.cx === cx && it.y >= b.y0 - 0.01 && it.y <= b.y1 + 0.01).sort((p, q) => q.y - p.y);
+  };
+  const joinWpt = (its) => its.slice(1).reduce((a, it) => (a.endsWith('-') ? a.slice(0, -1) + it.text : a + ' ' + it.text), its[0] ? its[0].text : '');
+  for (const name of ['GILA CROSSING 1NM SW', 'WATERMAN WASH 1NM NE', 'HASSAYAMPA GRAVEL PIT']) {
+    const its = wptItems(oneRow({ name, ident: 'GCX' }));
+    tst('wpt long name joins back: ' + name, joinWpt(its) === name, JSON.stringify(its.map((i) => i.text)));
+    tst('wpt long name uses 2 or 3 lines: ' + name, its.length === 2 || its.length === 3, its.length);
+    tst('wpt long name size >= 5.5: ' + name, its.every((i) => i.size >= 5.5), its.map((i) => i.size).join(' '));
+    tst('wpt long name same size on all lines: ' + name, its.every((i) => i.size === its[0].size));
+    const wb = OPW.cell('left', 0, 'wpt', 'both');
+    tst('wpt long name inside merged box: ' + name, its.every((i) => i.y >= wb.y0 && i.y <= wb.y1), JSON.stringify([wb.y0, wb.y1, its.map((i) => i.y)]));
+    tst('wpt long name has no ident line: ' + name, !its.some((i) => /^\(/.test(i.text)));
+  }
+  const pir = wptItems(oneRow({ name: 'PIR', ident: 'PIRX' }));
+  tst('wpt short name one line + ident', pir.length === 2 && pir[0].text === 'PIR' && pir[1].text === '(PIRX)', JSON.stringify(pir.map((i) => i.text)));
+  tst('wpt short name ident size 6.5', pir.length === 2 && pir[1].size === 6.5);
+  const same = wptItems(oneRow({ name: 'PIR', ident: 'PIR' }));
+  tst('wpt short name no ident when same', same.length === 1 && same[0].text === 'PIR');
+}
+// ==== end wpt wrap ====
 // ==== ffurl tests (OFP) ====
 {
   const OPF = require('./ofpprint.js');

@@ -158,6 +158,47 @@
     while (text.length > 1 && text.length * s * EM > w) text = text.slice(0, -1);
     return { text, size: s };
   }
+  // Helvetica (pdf-lib StandardFonts.Helvetica) advance widths per 1000 em, ASCII 32..126, for wrapping by real width.
+  const HW = [278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,
+    278,278,584,584,584,556,1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,667,778,722,667,611,722,
+    667,944,667,667,611,278,278,278,469,556,333,556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,556,556,
+    333,500,278,556,500,722,500,500,500,334,260,334,584];
+  const textW = (t, s) => { let n = 0; for (const ch of t) { const c = ch.charCodeAt(0); n += c >= 32 && c <= 126 ? HW[c - 32] : 556; } return n * s / 1000; };
+  // Greedy line break by real width at size s. Breaks at spaces, then after '-' or '/'. A word wider than the box is
+  // broken with a trailing '-' only when hyphen is true; otherwise it returns null (does not fit at this size).
+  function breakLines(text, w, s, hyphen) {
+    const lines = [];
+    let r = text;
+    while (r && textW(r, s) > w) {
+      let p = -1;
+      for (let i = r.length - 1; i > 0 && p < 0; i--) if (r[i] === " " && textW(r.slice(0, i), s) <= w) p = i;
+      if (p > 0) { lines.push(r.slice(0, p)); r = r.slice(p + 1).replace(/^ +/, ""); continue; }
+      for (let i = r.length - 1; i > 1 && p < 0; i--) if ((r[i - 1] === "-" || r[i - 1] === "/") && textW(r.slice(0, i), s) <= w) p = i;
+      if (p > 0) { lines.push(r.slice(0, p)); r = r.slice(p); continue; }
+      if (!hyphen) return null;
+      let k = 1;
+      while (k + 1 < r.length && textW(r.slice(0, k + 1) + "-", s) <= w) k++;
+      lines.push(r.slice(0, k) + "-"); r = r.slice(k);
+    }
+    if (r) lines.push(r);
+    return lines;
+  }
+  // Wraps text into as few lines as allowed (maxLines: a number or a list of line counts to try in order), at the
+  // largest size from size down to minSize that fits. Word breaks always win over hyphen-breaking a word, even if
+  // that needs more lines; a word is hyphen-broken only when nothing else fits at minSize. Cut short as a last resort.
+  function wrap(text, w, size, minSize, maxLines) {
+    text = clean(text).trim();
+    const counts = Array.isArray(maxLines) ? maxLines : [maxLines];
+    for (const hyphen of [false, true])
+      for (const n of counts)
+        for (let s = size; s >= minSize - 1e-9; s -= 0.25) {
+          const l = breakLines(text, w, s, hyphen);
+          if (l && l.length <= n) return { lines: l, size: s, truncated: false };
+        }
+    const n = counts[counts.length - 1], l = breakLines(text, w, minSize, true).slice(0, n);
+    while (textW(l[l.length - 1], minSize) > w) l[l.length - 1] = l[l.length - 1].slice(0, -1);
+    return { lines: l, size: minSize, truncated: true };
+  }
   function layout(log, header) {
     header = header || {};
     const items = [];
@@ -220,9 +261,26 @@
       const bad = !!r.error;
       place(c("alt", 0), int(r.alt));
       place(c("alt", 1), int(r.msa));
-      // WPT cell spans both rows: name on the upper row, ident (if different) below, small
-      place(c("wpt", 0), r.name != null ? r.name : r.ident, { size: 8 });
-      if (r.ident && r.name && r.ident !== r.name) place(c("wpt", 1), "(" + r.ident + ")", { size: 6.5 });
+      // WPT cell spans both rows. A name that fits on one line (down to 6.5 pt): upper row, ident (if different) below,
+      // small. Otherwise the name wraps over both rows at one size and the ident is left out.
+      const nm = str(r.name != null ? r.name : r.ident);
+      const wptW = c("wpt", 0).x1 - c("wpt", 0).x0 - 2;
+      if (textW(clean(nm), 6.5) <= wptW) {
+        place(c("wpt", 0), nm, { size: 8 });
+        if (r.ident && r.name && r.ident !== r.name) place(c("wpt", 1), "(" + r.ident + ")", { size: 6.5 });
+      } else {
+        // merged WPT box (both rows): 2 lines if they fit at >= 5.5 pt, else 3; lines centred vertically
+        const wr = wrap(nm, wptW, 8, 5.5, [2, 3]);
+        const wb = c("wpt", 0);
+        const mid = (wb.y1 + c("wpt", 1).y0) / 2;
+        const cx = (wb.x0 + wb.x1) / 2;
+        const sp = wr.size * 1.15;
+        const H = (wr.lines.length - 1) * sp + wr.size * 0.7;
+        wr.lines.forEach((t, k) => {
+          const y = mid - H / 2 + (wr.lines.length - 1 - k) * sp;
+          items.push({ x: cx - textW(t, wr.size) / 2, y, text: t, size: wr.size, align: "c", cx, x0: wb.x0, w: wptW });
+        });
+      }
       const dep = i === 0 && r.fixed;
       place(c("mc", 0), dep ? "Dep" : mc(r.mc));
       if (!dep) place(c("gs", 0), bad ? "" : int(r.gs));
