@@ -113,6 +113,91 @@
     document.addEventListener("click", (e) => { if (!e.target.closest("[data-how]")) howEl.hidden = true; });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") howEl.hidden = true; });
 
+    /* ===================================================== inspector: how a value was calculated ===================================================== */
+    // Panel (explain.js panelHTML, same as the T/O sheet) for the leg table chips and the PDF preview hotspots.
+    // Selection = "row:key" (row = leg index) or "h:key" (header / totals). Entries live in calc.rows[i].explain and calc.xHdr.
+    const xEl = byId("explain");
+    let xSel = null;
+    const xi0 = (n) => (isNum(n) ? String(Math.round(n)) : "");
+    const LEG_X = [ // key, label, kind ('input' = source line only), printed text
+      ["alt", "Altitude", "calc", (r) => xi0(r.alt)], ["tas", "True airspeed", "calc", (r) => xi0(r.tas)], ["ff", "Fuel flow", "calc", (r) => (isNum(r.ffRow) ? String(r.ffRow) : "")],
+      ["msa", "MSA", "calc", (r) => xi0(effMsa(r.pt))], ["mc", "Magnetic course", "calc", (r) => (isNum(r.mc) ? p3(r.mc) : "")],
+      ["wind", "Wind (MAG)", "input", (r) => (r.hasWind ? p3(r.wdir) + "/" + Math.round(r.wspd) : "calm")],
+      ["wca", "Wind correction angle", "calc", (r) => (isNum(r.wca) ? (r.wca > 0 ? "+" : "") + r.wca : "")], ["gs", "Ground speed", "calc", (r) => xi0(r.gs)],
+      ["dist", "Distance", "calc", (r) => xi0(r.dist)], ["eet", "Leg EET", "calc", (r) => fmtMin(r.eet)], ["extra", "Approach / airwork", "calc", (r) => (r.extra ? "+" + r.extra.min + " min" : "")],
+      ["pto", "PTO", "calc", (r) => r.pto || ""], ["legFuel", "Leg fuel", "calc", (r) => f1(r.legFuel)], ["plFuel", "Planned fuel remaining", "calc", (r) => f1(r.plFuel)],
+      ["minFuel", "Minimum fuel", "calc", (r) => f1(r.minFuel)],
+    ];
+    const HDR_X = [
+      ["totEet", "Total EET", "calc", () => fmtMin(calc.out.totals.eet)], ["totTrip", "Trip fuel", "calc", () => f1(calc.out.totals.trip)],
+      ["cruiseFf", "Cruise fuel flow", "calc", () => String(calc.cruiseFf)], ["magWind", "Cruise MAG W/V", "calc", () => calc.header.magWind || ""],
+      ["takeoffFuel", "Takeoff fuel", "input", () => (isNum(state.takeoffFuel) ? f1(state.takeoffFuel) : "")],
+    ];
+    const xParse = (sel) => { const m = /^(h|\d+):(\w+)$/.exec(sel || ""); return m ? { row: m[1] === "h" ? null : +m[1], key: m[2] } : null; };
+    const xRowObj = (row) => (row == null ? { explain: calc.xHdr || {} } : calc.rows && calc.rows[row]);
+    // fields of a leg (or the header) that can be explained now
+    function xFields(row) {
+      const R = xRowObj(row); if (!R || !calc.out) return [];
+      return (row == null ? HDR_X : LEG_X).filter(([key, , kind]) => (kind === "input" ? (row == null || (key === "wind" && !R.fixed)) : !!(R.explain && R.explain[key])))
+        .map(([key, label, kind, txt]) => ({ key, label, kind, src: "r", out: key, fmt: "", txt: txt(R) }));
+    }
+    function xHas(row, key) {
+      const r = row === "h" ? null : row;
+      return xFields(r).some((f) => f.key === key && f.kind === "calc");
+    }
+    function xSource(row, key) {
+      if (key === "takeoffFuel") return "Entered by you (Takeoff fuel in Flight). Trip fuel and the planned fuel are calculated from it.";
+      const R = xRowObj(row);
+      return key === "wind" && R ? "Wind source: " + R.windSrc : "Entered by you";
+    }
+    const xDlg = () => (xEl.parentElement && xEl.parentElement.tagName === "DIALOG" ? xEl.parentElement : null);
+    function xMark() {
+      const cur = xSel ? (xSel.row == null ? "h" : xSel.row) + ":" + xSel.key : "";
+      document.querySelectorAll("[data-xk]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.xk === cur ? "true" : "false"));
+    }
+    function xOpen(sel, focus) {
+      const p = typeof sel === "string" ? xParse(sel) : sel;
+      const f = p && xFields(p.row).find((q) => q.key === p.key);
+      if (!f) return xClose();
+      const R = xRowObj(p.row);
+      xEl.innerHTML = Explain.panelHTML({ r: R }, f, { name: p.row == null ? `${state.dep} → ${state.dest} · totals` : `Leg ${p.row + 1} · ${R.name}`, fmt: {}, source: (k) => xSource(p.row, k), shown: (fd) => fd.txt });
+      xEl.hidden = false; xSel = { row: p.row, key: p.key };
+      const dlg = xDlg();
+      xEl.classList.toggle("pv", !!dlg); if (dlg) dlg.classList.add("xo");
+      xMark();
+      const hit = (dlg || document).querySelector(`[data-xk="${p.row == null ? "h" : p.row}:${p.key}"]`);
+      if (hit && focus) hit.focus({ preventScroll: true });
+      if (hit && hit.scrollIntoView && !dlg) hit.scrollIntoView({ block: "nearest" });
+    }
+    function xClose() {
+      const was = xSel; xSel = null;
+      xEl.hidden = true; xEl.replaceChildren();
+      const dlg = xDlg();
+      if (dlg) dlg.classList.remove("xo");
+      const hit = was && (dlg || document).querySelector(`[data-xk="${was.row == null ? "h" : was.row}:${was.key}"]`);
+      xMark();
+      if (hit && !dlg && document.activeElement === document.body) hit.focus({ preventScroll: true });
+    }
+    // after a recompute: refresh the open panel from the new numbers, or close it when the value is gone
+    function xRefresh() {
+      if (!xSel) return;
+      if (xFields(xSel.row).some((f) => f.key === xSel.key)) xOpen(xSel, false); else xClose();
+    }
+    function xStep(dir) {
+      if (!xSel) return;
+      const fl = xFields(xSel.row), at = fl.findIndex((f) => f.key === xSel.key), nx = fl[at + dir];
+      if (nx) xOpen({ row: xSel.row, key: nx.key }, true);
+    }
+    xEl.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-x]"); if (!b) return;
+      if (b.dataset.x === "close") xClose(); else xStep(b.dataset.x === "prev" ? -1 : 1);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (!xSel || e.defaultPrevented) return;
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); xClose(); }
+      else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && e.target.closest && e.target.closest("#explain, [data-xk]")) { e.preventDefault(); xStep(e.key === "ArrowLeft" ? -1 : 1); }
+    }, true);
+
     /* ===================================================== chrome: account menu, tokens ===================================================== */
     const tokens = () => (profile && Number.isFinite(+profile.tokens) ? +profile.tokens : 0);
     function syncChrome() {
@@ -502,13 +587,19 @@
         const fixed = proc && proc.min != null && proc.nm != null ? { min: proc.min, nm: proc.nm } : null;
         const msa = effMsa(b);
         let alt = isNum(b.alt) ? b.alt : b.proc && isNum(b.pAlt) ? b.pAlt : b.proc === "dep" && b.procRole !== "trans" && depP && depP.alt ? depP.alt : defaultAlt(mc, msa, last);
+        const altSrc = isNum(b.alt) ? "Entered: altitude typed for this leg"
+          : b.proc && isNum(b.pAlt) ? "ATO plate altitude of the procedure"
+          : b.proc === "dep" && b.procRole !== "trans" && depP && depP.alt ? `Departure procedure ${depP.name}: altitude from the plate`
+          : last && arrP && arrP.alt ? `Arrival procedure ${arrP.name}: altitude from the plate`
+          : last ? "Automatic: destination elevation + 1000 ft, rounded up to 100 ft"
+          : `Automatic: lowest semicircular altitude for MC ${p3(mc)}, at or above ${Math.max(3500, msa || 0)} ft (3500 ft or MSA, whichever is higher)`;
         const isa = isaFor(b, a, alt), perf = perfAt(alt, isa), w = windFor(b, a, alt);
         const xm = last && depP && depP.extraMinDest && depP.extraMinDest[icaoOf(state.dest)];
         const dist = fixed ? fixed.nm : raw < 0.05 ? 0 : Math.max(1, Math.round(raw));
         const row = {
           id: b.id, pt: b, name: b.name, ident: b.ident && b.ident !== b.name ? b.ident : null, dist, rawDist: raw, mc, alt, altAuto: !isNum(b.alt), prevAlt, msa,
           isa, extraMin: xm || undefined, extraHow: xm ? depP.name + " into " + icaoOf(state.dest) : undefined, groundFt: ctx.groundFt[b.id],
-          tas: perf.tas, ff: perf.ff, perfHow: perf.how, wdir: w ? w.dir : mc, wspd: w ? w.spd : 0, windSrc: w ? w.src : "no wind entered (calm)", hasWind: !!w,
+          tas: perf.tas, ff: perf.ff, perfHow: perf.how, perfX: perf.explain, altSrc, wdir: w ? w.dir : mc, wspd: w ? w.spd : 0, windSrc: w ? w.src : "no wind entered (calm)", hasWind: !!w,
           fixed: fixed || undefined, pattern: patternOf(b, last, depP), proc: proc || null, lat: b.lat, lon: b.lon,
         };
         rows.push(row);
@@ -542,7 +633,17 @@
           how.dist = r.fixed ? `ATO procedure distance ${r.fixed.nm} NM` : `Great circle ${r1(r.rawDist)} NM, whole NM → ${r.dist} NM`;
           how.alt = `${r.altAuto ? "Automatic" : "Entered"} altitude ${r.alt} ft. ${r.perfHow}`;
           how.windSrc = r.windSrc;
-          if (!toTime) o.pto = null; else how.pto = `T/O ${toTime} + ${Nav.fmtEet(out.rows.slice(0, i + 1).reduce((s, x) => s + (x.eet || 0), 0))} total EET = ${o.pto}`;
+          { // explain traces beyond the ones Nav.computeOfp makes
+            const X = o.explain;
+            if (!r.fixed) X.mc = Nav.explainMc({ tc, variation: vr, mc: r.mc });
+            X.dist = Nav.explainDist({ raw: r.rawDist, dist: r.dist, fixedNm: r.fixed ? r.fixed.nm : undefined, procName: r.proc ? r.proc.name : undefined });
+            const em = effMsa(r.pt), hi = ctx.msaHigh[r.id];
+            if (isNum(em)) X.msa = Nav.explainMsa({ highFt: hi ? hi.ft : undefined, msa: em, lat: hi ? hi.lat : undefined, lon: hi ? hi.lon : undefined, entered: isNum(r.pt.msa) ? r.pt.msa : undefined });
+            X.alt = { title: "Altitude", unit: "ft", steps: [{ label: "Altitude source", expr: r.altSrc, value: r.alt }, { label: "Altitude", expr: r.alt + " ft", value: r.alt }], tables: [],
+              notes: r.fixed ? ["Fixed ATO leg: no cruise performance is used."] : [`At this altitude: ${r.tas} KTAS, ${r.ff} GPH (see True airspeed and Fuel flow).`] };
+            if (!r.fixed && r.perfX) { X.tas = r.perfX.tas; X.ff = r.perfX.ff; }
+          }
+          if (!toTime) { o.pto = null; delete o.explain.pto; } else how.pto = `T/O ${toTime} + ${Nav.fmtEet(out.rows.slice(0, i + 1).reduce((s, x) => s + (x.eet || 0), 0))} total EET = ${o.pto}`;
           o.rawDist = r.rawDist; o.altAuto = r.altAuto; o.windSrc = r.windSrc; o.hasWind = r.hasWind; o.pt = r.pt; o.tas = r.tas; o.ffRow = r.ff;
         });
         calc.rows = out.rows; calc.out = out;
@@ -552,6 +653,11 @@
         }
         calc.header = buildHeader(out, cruiseFf);
         calc.cruiseFf = cruiseFf;
+        { // header / totals explain entries
+          const tt = Nav.explainTotals(out), best = rows.filter((x) => !x.fixed).reduce((b, x) => (!b || x.dist > b.dist ? x : b), null), cr = calc.magWindRow;
+          calc.xHdr = { totEet: tt.totEet, totTrip: tt.totTrip, cruiseFf: Nav.explainCruiseFf({ ff: cruiseFf, override: isNum(state.cruiseFfOv) ? state.cruiseFfOv : undefined, alt: best ? best.alt : undefined, dist: best ? best.dist : undefined }) };
+          if (cr && calc.header.magWind) calc.xHdr.magWind = Nav.explainMagWind({ wdir: cr.wdir, wspd: cr.wspd, alt: cr.alt, str: calc.header.magWind });
+        }
         calc.sig = JSON.stringify([calc.header, out.rows.map((r) => [r.name, r.ident, r.alt, r.msa, r.mc, r.wca, r.gs, r.dist, r.eet, r.legFuel, r.plFuel, r.minFuel, r.pattern, !!r.fixed, r.error || 0]), out.totals]);
       }
       if (state.adoptSig && calc.sig) { state.finalSig = calc.sig; delete state.adoptSig; }
@@ -571,6 +677,7 @@
       const byAlt = {}; rows.forEach((r) => { if (!r.fixed) byAlt[r.alt] = (byAlt[r.alt] || 0) + r.dist; });
       const cruiseAlt = Object.keys(byAlt).sort((x, y) => byAlt[y] - byAlt[x])[0];
       const cr = cruiseAlt == null ? null : rows.filter((r) => !r.fixed && r.alt === +cruiseAlt && r.hasWind).sort((x, y) => y.dist - x.dist)[0];
+      calc.magWindRow = cr || null;
       const magWindStr = cr ? `${String(Math.round(cr.wdir / 10) * 10 % 360 || 360).padStart(3, "0")}/${String(Math.round(cr.wspd)).padStart(2, "0")}` : "";
       const onBlock = hhmm(state.offBlock) && isNum(state.blockMin) ? Nav.addHHMM(hhmm(state.offBlock), state.blockMin) : "";
       return {
@@ -603,7 +710,9 @@
     }
 
     /* ===================================================== render: panel ===================================================== */
-    const chip = (val, how, cls) => `<button type="button" class="chip${cls ? " " + cls : ""}" data-how="${esc(how || "")}"${how ? "" : " disabled"}>${val === "" || val == null ? "–" : esc(val)}</button>`;
+    // xk = "row:key" / "h:key" of an inspector entry: the chip opens the inspector panel; without one it keeps the small how popover
+    const chip = (val, how, cls, xk) => `<button type="button" class="chip${cls ? " " + cls : ""}"${xk ? ` data-xk="${esc(xk)}" aria-pressed="false"` : ` data-how="${esc(how || "")}"${how ? "" : " disabled"}`}>${val === "" || val == null ? "–" : esc(val)}</button>`;
+    const xkOf = (i, key) => (xHas(i, key) ? i + ":" + key : "");
     const fmtMin = (m) => (isNum(m) ? Nav.fmtEet(m) : "");
     const f1 = (n) => (isNum(n) ? n.toFixed(1) : "");
     function remText(p) {
@@ -619,7 +728,7 @@
       if (calc.message) { host.innerHTML = `<p class="note">${esc(calc.message)}</p>${ctx.unavailable.airports ? '<button type="button" class="sm" id="retryApt">Retry</button>' : ""}`; return; }
       const rows = calc.rows, o = calc.out, leg = state.windMode === "leg";
       let h = `<table class="legs${leg ? "" : " nowc"}"><thead><tr><th>Alt / MSA</th><th>WPT</th><th>MC / WCA</th><th>GS / Dist</th><th>EET / PTO</th><th>Leg / Pl / Min</th>${leg ? '<th class="wcol">Wind</th>' : ""}</tr></thead><tbody>`;
-      h += `<tr class="from"><td colspan="${leg ? 7 : 6}">From ${esc(calc.route[0].name)}${state.depProc ? " · " + esc((procOf(state.depProc) || {}).name || "") : ""} · cruise FF ${calc.cruiseFf} GPH · reserve ${state.night ? 45 : 30} min = ${f1(o.reserveGal)} USG</td></tr>`;
+      h += `<tr class="from"><td colspan="${leg ? 7 : 6}">From ${esc(calc.route[0].name)}${state.depProc ? " · " + esc((procOf(state.depProc) || {}).name || "") : ""} · cruise FF ${chip(calc.cruiseFf, "", "", xkOf("h", "cruiseFf"))} GPH · reserve ${state.night ? 45 : 30} min = ${f1(o.reserveGal)} USG${calc.header.magWind ? ` · cruise W/V ${chip(calc.header.magWind, "", "", xkOf("h", "magWind"))}` : ""}</td></tr>`;
       rows.forEach((r, i) => {
         const pt = r.pt, ap = ctx.msaAuto[r.id], msaAuto = !isNum(pt.msa) && isNum(ap);
         const fixed = !!r.fixed, last = r.id === "dest";
@@ -629,22 +738,24 @@
         const msaTag = msaAuto ? `<span class="tag auto">auto, verify on chart${hi ? ' <button type="button" class="x" data-f="hi" data-id="' + esc(r.id) + '" title="Show the highest point">⌖</button>' : ""}</span>` : "";
         const altBtn = hooks.altOptions ? `<button type="button" class="x" data-f="altpick" data-id="${esc(r.id)}" title="Altitude options">▾</button>` : "";
         const err = !!r.error;
-        h += `<tr data-row="${i}" class="${err ? "bad" : ""}"><td><div class="cell">${altIn}${altBtn}${msaIn}${msaTag}</div></td>`;
+        const xi = (key) => (xHas(i, key) ? `<button type="button" class="x xi" data-xk="${i}:${key}" aria-pressed="false" aria-label="How ${key === "alt" ? "the altitude" : "the MSA"} of leg ${i + 1} was calculated" title="How was this calculated?">ⓘ</button>` : "");
+        h += `<tr data-row="${i}" class="${err ? "bad" : ""}"><td><div class="cell"><span class="ir">${altIn}${altBtn}${xi("alt")}</span><span class="ir">${msaIn}${xi("msa")}</span>${msaTag}</div></td>`;
         h += `<td class="wp"><div class="wn"><span class="n">${i + 1}</span>${esc(r.name)}${!last && !pt.proc ? `<button type="button" class="x" data-f="del" data-id="${esc(r.id)}" title="Remove point">✕</button>` : ""}</div>`;
         if (r.ident) h += `<small class="fine">${esc(r.ident)}</small> `;
         if (r.proc) h += `<small class="fine">${esc(r.proc.name)}</small> `;
         h += `<button type="button" class="sm" data-f="rem" data-id="${esc(r.id)}">${esc(remText(pt))}</button></td>`;
-        h += `<td><div class="cell">${chip(fixed ? "Dep" : p3(r.mc), r.how.mc || "")}${fixed ? "" : chip(isNum(r.wca) ? (r.wca > 0 ? "+" : "") + r.wca : err ? "wind" : "", r.how.wca || r.how.gs, err ? "e" : "")}</div></td>`;
-        h += `<td><div class="cell">${chip(fixed ? "" : isNum(r.gs) ? r.gs : err ? "wind" : "", r.how.gs, err ? "e" : "")}${chip(r.dist, r.how.dist)}</div></td>`;
-        h += `<td><div class="cell">${chip(isNum(r.eet) ? fmtMin(r.eet) : "", r.how.eet)}${chip(r.pto || "", r.how.pto || (r.pto ? "" : "Enter the T/O time"))}</div></td>`;
-        h += `<td><div class="cell">${chip(f1(r.legFuel), r.how.legFuel)}${chip(f1(r.plFuel), r.how.plFuel)}${chip(f1(r.minFuel), r.how.minFuel)}</div></td>`;
+        h += `<td><div class="cell">${chip(fixed ? "Dep" : p3(r.mc), r.how.mc || "", "", xkOf(i, "mc"))}${fixed ? "" : chip(isNum(r.wca) ? (r.wca > 0 ? "+" : "") + r.wca : err ? "wind" : "", r.how.wca || r.how.gs, err ? "e" : "", xkOf(i, "wca"))}</div></td>`;
+        h += `<td><div class="cell">${chip(fixed ? "" : isNum(r.gs) ? r.gs : err ? "wind" : "", r.how.gs, err ? "e" : "", xkOf(i, "gs"))}${chip(r.dist, r.how.dist, "", xkOf(i, "dist"))}</div></td>`;
+        h += `<td><div class="cell">${chip(isNum(r.eet) ? fmtMin(r.eet) : "", r.how.eet, "", xkOf(i, "eet"))}${chip(r.pto || "", r.how.pto || (r.pto ? "" : "Enter the T/O time"), "", xkOf(i, "pto"))}</div></td>`;
+        h += `<td><div class="cell">${chip(f1(r.legFuel), r.how.legFuel, "", xkOf(i, "legFuel"))}${chip(f1(r.plFuel), r.how.plFuel, "", xkOf(i, "plFuel"))}${chip(f1(r.minFuel), r.how.minFuel, "", xkOf(i, "minFuel"))}</div></td>`;
         if (leg) h += `<td class="wcol"><input class="wnd" data-f="wind" data-id="${esc(r.id)}" value="${pt.wind && pt.wind.dir !== "" && pt.wind.dir != null ? esc(String(Math.round(pt.wind.dir)).padStart(3, "0") + "/" + pt.wind.spd) : ""}" placeholder="270/10" aria-label="MAG wind leg ${i + 1}"></td>`;
         h += `</tr>`;
       });
       const t = o.totals, lastRow = rows[rows.length - 1];
-      h += `<tr class="tot"><td colspan="3">Totals</td><td>${chip(fmtMin(t.eet), "Sum of the leg EETs")}</td><td>${chip(f1(t.trip) + " USG", "Sum of the leg fuels")}</td><td colspan="${leg ? 2 : 1}">${lastRow && isNum(lastRow.plFuel) ? "Pl " + f1(lastRow.plFuel) : ""}</td></tr>`;
+      h += `<tr class="tot"><td colspan="3">Totals</td><td>${chip(fmtMin(t.eet), "Sum of the leg EETs", "", xkOf("h", "totEet"))}</td><td>${chip(f1(t.trip) + " USG", "Sum of the leg fuels", "", xkOf("h", "totTrip"))}</td><td colspan="${leg ? 2 : 1}">${lastRow && isNum(lastRow.plFuel) ? "Pl " + f1(lastRow.plFuel) : ""}</td></tr>`;
       h += "</tbody></table>";
       host.innerHTML = h;
+      xMark();
       if (calc.cruiseFf) {
         const notes = [...new Set(rows.filter((r) => !r.fixed).map((r) => r.alt))].sort((a, b) => a - b).map((a) => { const r = rows.find((x) => !x.fixed && x.alt === a); return `${a} ft (ISA${r.isa >= 0 ? "+" : ""}${r.isa}): ${r.tas} KTAS ${r.ff} GPH`; }).join(" · ");
         host.insertAdjacentHTML("beforeend", `<p class="fine">Cruise ${state.pwr}%: ${esc(notes)}</p>`);
@@ -777,7 +888,7 @@
     const curKey = () => [state.date, icaoOf(state.dep) || state.dep, icaoOf(state.dest) || state.dest].join("|");
 
     function render() {
-      syncChrome(); renderLegs(); renderChecks(); renderSummary(); renderFinal(); renderRouteNote(); renderWindNote(); drawRoute();
+      syncChrome(); renderLegs(); renderChecks(); renderSummary(); renderFinal(); renderRouteNote(); renderWindNote(); drawRoute(); xRefresh();
     }
 
     /* ===================================================== map: route drawing ===================================================== */
@@ -938,6 +1049,8 @@
       changed(false);
     });
     byId("legs").addEventListener("click", async (e) => {
+      const xb = e.target.closest("[data-xk]");
+      if (xb) { howEl.hidden = true; return xOpen(xb.dataset.xk, false); }
       const b = e.target.closest("[data-how]");
       if (b) return showHow(b.dataset.how, b);
       if (e.target.id === "retryApt") return location.reload();
@@ -1130,22 +1243,44 @@
       } catch (e) { toast("Could not create the file: " + String((e && e.message) || e)); }
     }
     byId("outActs").addEventListener("click", (e) => { const b = e.target.closest("[data-out]"); if (b) out(b.dataset.out); });
+    // One transparent, focusable button per calculated value on the page canvas. Boxes come from OfpPrint.fields (the same
+    // cell()/hbox() geometry the PDF is drawn with); display points -> PDF user space -> canvas via the pdf.js viewport.
+    function hotspotPage(cv, vp, list) {
+      const wrap = document.createElement("div"); wrap.className = "pg"; wrap.appendChild(cv);
+      list.forEach((f) => {
+        const u0 = OP.userPoint(f.box.x0, f.box.y0), u1 = OP.userPoint(f.box.x1, f.box.y1);
+        const a = vp.convertToViewportPoint(u0.x, u0.y), c = vp.convertToViewportPoint(u1.x, u1.y);
+        const x0 = Math.min(a[0], c[0]), x1 = Math.max(a[0], c[0]), y0 = Math.min(a[1], c[1]), y1 = Math.max(a[1], c[1]);
+        const fld = xFields(f.row).find((q) => q.key === f.key); if (!fld) return;
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "hs"; b.dataset.xk = (f.row == null ? "h" : f.row) + ":" + f.key; b.setAttribute("aria-pressed", "false");
+        b.setAttribute("aria-label", `${f.row == null ? "" : "Leg " + (f.row + 1) + " "}${fld.label}: ${fld.txt} – show how it was calculated`);
+        b.style.left = (x0 / vp.width) * 100 + "%"; b.style.top = (y0 / vp.height) * 100 + "%";
+        b.style.width = ((x1 - x0) / vp.width) * 100 + "%"; b.style.height = ((y1 - y0) / vp.height) * 100 + "%";
+        wrap.appendChild(b);
+      });
+      return wrap;
+    }
     async function previewPdf(bytes) {
       const pdfjs = window.pdfjsLib; pdfjs.GlobalWorkerOptions.workerSrc = "vendor/pdf.worker.min.js";
       const d = document.createElement("dialog"); d.className = "pdf";
       d.innerHTML = '<div class="btns" style="justify-content:space-between;margin:0 0 6px"><b>OFP preview</b><span><button type="button" data-o="print">Open to print</button> <button type="button" data-o="dl">Download PDF</button> <button type="button" class="pri" data-o="x">Close</button></span></div><div id="pdfpages"><p class="note">Rendering…</p></div>';
       d.addEventListener("click", (e) => { const b = e.target.closest("[data-o]"); if (!b) return; if (b.dataset.o === "x") d.close(); else out(b.dataset.o === "dl" ? "download" : "print"); });
-      d.addEventListener("close", () => d.remove());
+      d.addEventListener("close", () => { xClose(); xEl.classList.remove("pv"); document.body.appendChild(xEl); d.remove(); });
       document.body.appendChild(d); d.showModal();
       try {
-        const doc = await pdfjs.getDocument({ data: bytes.slice() }).promise, host = d.querySelector("#pdfpages"), dpr = window.devicePixelRatio || 1, cvs = [];
+        const doc = await pdfjs.getDocument({ data: bytes.slice() }).promise, host = d.querySelector("#pdfpages"), dpr = window.devicePixelRatio || 1, pages = [], fieldList = OP.fields({ rows: calc.rows, totals: calc.out.totals }, calc.header);
         for (let n = 1; n <= doc.numPages; n++) {
           const pg = await doc.getPage(n), base = pg.getViewport({ scale: 1 }), w = Math.min(860, window.innerWidth - 60);
           const vp = pg.getViewport({ scale: (w / base.width) * dpr }), cv = document.createElement("canvas");
           cv.width = vp.width; cv.height = vp.height;
-          await pg.render({ canvasContext: cv.getContext("2d"), viewport: vp }).promise; cvs.push(cv);
+          await pg.render({ canvasContext: cv.getContext("2d"), viewport: vp }).promise;
+          pages.push(n === 1 ? hotspotPage(cv, vp, fieldList) : cv);
         }
-        host.replaceChildren(...cvs);
+        host.replaceChildren(...pages);
+        d.addEventListener("click", (e) => { const h = e.target.closest(".hs"); if (h) xOpen(h.dataset.xk, false); });
+        d.addEventListener("cancel", (e) => { if (xSel) e.preventDefault(); });
+        d.appendChild(xEl); // the modal dialog is in the top layer: the panel has to live inside it
       } catch (e) { d.querySelector("#pdfpages").innerHTML = `<p class="err">Could not render the preview: ${esc(String((e && e.message) || e))}. Use Download PDF.</p>`; }
     }
 

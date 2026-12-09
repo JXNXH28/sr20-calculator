@@ -316,6 +316,41 @@
     if (isNum(tot.trip)) place(hbox("totTrip"), f1(tot.trip), { size: 10 });
     return items;
   }
+  // Boxes (display points, y-up) of every calculated value layout() prints, for the click-to-explain overlay on the
+  // PDF preview: [{ key, row, box }], row = leg index (0-based) or null for header / totals fields. Same cell()/hbox()
+  // geometry as layout(), and the same "is it printed" conditions. header (optional): only the header fields it prints.
+  function fields(log, header) {
+    const out = [];
+    const rows = (log && log.rows ? log.rows : []).slice(0, MAX_LEGS);
+    rows.forEach((r, i) => {
+      const side = i < LEFT_LEGS ? "left" : "right";
+      const slot = i < LEFT_LEGS ? i : i - LEFT_LEGS;
+      const bad = !!r.error, dep = i === 0 && r.fixed;
+      const add = (key, col, line, on) => { if (on) out.push({ key, row: i, box: cell(side, slot, col, line) }); };
+      add("alt", "alt", 0, int(r.alt) !== "");
+      add("msa", "alt", 1, int(r.msa) !== "");
+      add("mc", "mc", 0, dep || mc(r.mc) !== "");
+      add("gs", "gs", 0, !bad && !dep && int(r.gs) !== "");
+      add("eet", "eet", 0, !bad && eet(r.eet) !== "");
+      add("legFuel", "leg", 0, !bad && f1(r.legFuel) !== "");
+      add("wca", "mc", 1, !bad && !dep && wca(r.wca) !== "");
+      add("dist", "gs", 1, dist(r.dist) !== "");
+      add("pto", "eet", 1, !bad && clock(r.pto) !== "");
+      add("plFuel", "leg", 1, !bad && f1(r.plFuel) !== "");
+      add("minFuel", "act", 1, !bad && f1(r.minFuel) !== "");
+    });
+    const tot = (log && log.totals) || {};
+    const h = header;
+    const hdr = (key, on) => { if (on) out.push({ key, row: null, box: hbox(key) }); };
+    hdr("cruiseFf", h ? str(isNum(h.cruiseFf) ? f1(h.cruiseFf) : h.cruiseFf).trim() !== "" : true);
+    hdr("magWind", h ? str(h.magWind).trim() !== "" : true);
+    hdr("takeoffFuel", h ? str(isNum(h.takeoffFuel) ? f1(h.takeoffFuel) : h.takeoffFuel).trim() !== "" : true);
+    hdr("totEet", isNum(tot.eet));
+    hdr("totTrip", isNum(tot.trip));
+    return out;
+  }
+  // display point (x right, y up) -> PDF user space of the /Rotate 90 form page (same mapping buildPdf draws with)
+  const userPoint = (x, y) => ({ x: PAGE_H - y, y: x });
   function remarks(r) {
     const out = [];
     const p = r.pattern;
@@ -483,7 +518,7 @@
     return "foreflightmobile://maps/search?q=" + tokens.map((t) => encodeURIComponent(t)).join("+");
   }
 
-  const OfpPrint = { layout, buildPdf, fpl, foreflightUrl, routeString, MAX_LEGS, LEFT_LEGS, covers, cell, hbox, PAGE_H, PAGE_W };
+  const OfpPrint = { layout, fields, userPoint, buildPdf, fpl, foreflightUrl, routeString, MAX_LEGS, LEFT_LEGS, covers, cell, hbox, PAGE_H, PAGE_W };
   if (typeof module !== "undefined" && module.exports) module.exports = OfpPrint;
   else root.OfpPrint = OfpPrint;
 })(typeof window !== "undefined" ? window : globalThis);

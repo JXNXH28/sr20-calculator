@@ -938,4 +938,34 @@ diff('snapshot sheetMode pair', base, chg({ sheetMode: 'pair' }));
   eq('cruise unchanged tas', c0.tas, 152, 0); eq('cruise unchanged ff', c0.ff, 12.6, 0);
 }
 // ==== end OFP explain ====
+// ==== OfpPrint.fields (click-to-explain overlay) ====
+{
+  const tst = (name, ok) => { if (!ok) fail++; console.log((ok ? 'ok   ' : 'FAIL ') + name); };
+  const OP = require('./ofpprint.js');
+  const mkRow = (i, o) => Object.assign({ name: 'PT' + i, ident: 'PT' + i, alt: 5500, msa: 6000, mc: 90 + i, dist: 12, wca: -4, gs: 105, eet: 7, pto: '1013', legFuel: 1.5, plFuel: 50.0, minFuel: 20.1, fixed: null }, o || {});
+  const log = { rows: Array.from({ length: 6 }, (_, i) => mkRow(i)), totals: { eet: 49, trip: 10.5 } };
+  const hdr = { from: 'KGYR', to: 'KE63', toTime: '1006', cruiseFf: 12.7, magWind: '250/10', takeoffFuel: 54.5 };
+  const F = OP.fields(log, hdr);
+  const inPage = (b) => b.x0 >= 0 && b.y0 >= 0 && b.x1 <= OP.PAGE_W && b.y1 <= OP.PAGE_H && b.x1 > b.x0 && b.y1 > b.y0;
+  tst('fields: every box inside the page', F.every((f) => inPage(f.box)));
+  const legKeys = ['alt', 'msa', 'mc', 'wca', 'gs', 'dist', 'eet', 'pto', 'legFuel', 'plFuel', 'minFuel'];
+  for (let i = 0; i < 6; i++) tst('fields: leg ' + (i + 1) + ' has all ' + legKeys.length + ' keys', legKeys.every((k) => F.some((f) => f.row === i && f.key === k)));
+  ['cruiseFf', 'magWind', 'takeoffFuel', 'totEet', 'totTrip'].forEach((k) => tst('fields: header key ' + k, F.some((f) => f.row === null && f.key === k)));
+  eq('fields: count 6 legs', F.length, 6 * 11 + 5, 0);
+  // every ladder value layout() prints lies inside the box of some field of that leg (same geometry)
+  const L = OP.layout(log, hdr);
+  const mid = (it) => ({ x: it.cx != null && it.align === 'c' ? it.cx : it.x + 2, y: it.y + it.size * 0.3 });
+  const covered = (txt) => { const it = L.find((q) => q.text === txt); if (!it) return false; const p = mid(it); return F.some((f) => p.x >= f.box.x0 && p.x <= f.box.x1 && p.y >= f.box.y0 && p.y <= f.box.y1); };
+  ['5500', '6000', '091', '-4', '105', '12', ':07', '1013', '1.5', '50.0', '20.1', '12.7', '250/10', '54.5', '49', '10.5'].forEach((t) => tst('fields: printed "' + t + '" lies in a field box', covered(t)));
+  // leg 12 and later are on the right ladder, in the page; the 19th leg gets no field
+  const big = { rows: Array.from({ length: 19 }, (_, i) => mkRow(i)), totals: { eet: 1, trip: 1 } };
+  const FB = OP.fields(big, hdr);
+  tst('fields: leg 12 on the right ladder', FB.find((f) => f.row === 11 && f.key === 'alt').box.x0 > 396);
+  tst('fields: max 18 legs', !FB.some((f) => f.row >= 18));
+  // fixed first leg: Dep (mc) but no wca / gs; wind error row: nothing but alt/msa/mc/dist
+  const FX = OP.fields({ rows: [mkRow(0, { fixed: { min: 5, nm: 5 }, wca: null, gs: null }), mkRow(1, { error: 'wind', gs: null, eet: null, wca: null })], totals: {} }, hdr);
+  tst('fields: fixed leg has mc, no wca/gs', FX.some((f) => f.row === 0 && f.key === 'mc') && !FX.some((f) => f.row === 0 && (f.key === 'wca' || f.key === 'gs')));
+  tst('fields: wind error leg has no eet/fuel/pto', !FX.some((f) => f.row === 1 && ['eet', 'legFuel', 'plFuel', 'minFuel', 'pto', 'gs', 'wca'].includes(f.key)));
+}
+// ==== end OfpPrint.fields ====
 console.log(fail ? fail + ' FAILED' : 'ALL PASS'); process.exit(fail ? 1 : 0);
